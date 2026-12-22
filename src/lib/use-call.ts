@@ -198,11 +198,14 @@ export function useCall(profile: Profile, partner: Profile) {
   async function accept() {
     const current = call.current;
     if (!current || phaseRef.current !== "incoming") return;
-    startConnecting();
+    stopTimers();
+    move("connecting");
     const stream = await getMedia(current.video);
     if (call.current !== current) return stream?.getTracks().forEach((t) => t.stop());
     if (!stream) return end(undefined, true);
     attach(stream);
+    // Timed from here, so a slow answer to the permission prompt doesn't count.
+    startConnecting();
     send({ type: "accept", callId: current.id, to: current.peerTab! });
   }
 
