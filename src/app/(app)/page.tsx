@@ -14,7 +14,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 
 // The featured "between us" photo shown on the home hero.
-const HERO_PHOTO_PATH = "6f843db9-ca22-4a35-99a2-dd23a88bfa25/1790170061136-ya0ptvo4.jpg";
+const HERO_PHOTO_PATH = "6f843db9-ca22-4a35-99a2-dd23a88bfa25/1790170061136-ya0ptvo4.webp";
 
 export default async function HomePage() {
   const session = await getCurrentProfile();
@@ -22,6 +22,9 @@ export default async function HomePage() {
   const { profile, partner } = session;
 
   const supabase = await createClient();
+
+  // Signed alongside the queries below rather than after them.
+  const heroPreview = getPreviewUrls(supabase, "memories", [HERO_PHOTO_PATH]);
 
   const [
     { data: activity },
@@ -71,9 +74,12 @@ export default async function HomePage() {
   ]);
 
   const recentPath = recentMemoryMedia?.storage_path;
-  const previews = await getPreviewUrls(supabase, "memories", recentPath ? [HERO_PHOTO_PATH, recentPath] : [HERO_PHOTO_PATH]);
-  const memoryPreviewUrl = recentPath ? (previews[recentPath] ?? null) : null;
-  const heroPhotoUrl = previews[HERO_PHOTO_PATH];
+  const [hero, recent] = await Promise.all([
+    heroPreview,
+    getPreviewUrls(supabase, "memories", recentPath ? [recentPath] : []),
+  ]);
+  const memoryPreviewUrl = recentPath ? (recent[recentPath] ?? null) : null;
+  const heroPhotoUrl = hero[HERO_PHOTO_PATH];
 
   const upcoming = nextTripPlace ?? upcomingWishlist ?? null;
   const upcomingLabel = nextTripPlace

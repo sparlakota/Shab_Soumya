@@ -5,6 +5,7 @@ import { format } from "date-fns";
 import { Plus, Pencil, Images } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { getPreviewUrls, getSignedUrls } from "@/lib/storage";
+import { Lightbox } from "@/components/ui/lightbox";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -25,6 +26,7 @@ export function MemoriesClient({
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [uploadOpen, setUploadOpen] = useState(false);
   const [editing, setEditing] = useState<MemoryWithMedia | null>(null);
+  const [viewing, setViewing] = useState<{ paths: string[]; index: number } | null>(null);
 
   async function refresh() {
     const { data } = await supabase
@@ -108,7 +110,17 @@ export function MemoriesClient({
                         <video src={urls[media.storage_path]} className="h-full w-full object-cover" muted controls preload="metadata" />
                       ) : (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={urls[media.storage_path]} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                        <button
+                          type="button"
+                          aria-label="Open photo"
+                          className="block h-full w-full cursor-zoom-in"
+                          onClick={() => {
+                            const paths = m.memory_media.filter((x) => x.media_type !== "video").map((x) => x.storage_path);
+                            setViewing({ paths, index: paths.indexOf(media.storage_path) });
+                          }}
+                        >
+                          <img src={urls[media.storage_path]} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover transition-transform duration-300 hover:scale-105" />
+                        </button>
                       )
                     ) : (
                       <div className="h-full w-full animate-pulse bg-border/40" />
@@ -121,6 +133,9 @@ export function MemoriesClient({
         </div>
       )}
 
+      {viewing && (
+        <Lightbox bucket="memories" paths={viewing.paths} start={viewing.index} previews={urls} onClose={() => setViewing(null)} />
+      )}
       <MemoryUploadDialog open={uploadOpen} onClose={() => setUploadOpen(false)} onUploaded={refresh} profile={profile} />
       <MemoryDetailDialog memory={editing} onClose={() => setEditing(null)} onSaved={refresh} onDeleted={refresh} />
     </div>

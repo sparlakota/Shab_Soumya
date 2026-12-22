@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { LogOut, Camera, Loader2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { uploadFile, getSignedUrl } from "@/lib/storage";
+import { uploadFile, getSignedUrl, clearUrlCache } from "@/lib/storage";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea, Label } from "@/components/ui/input";
@@ -74,6 +74,7 @@ export function ProfileForm({ profile, avatarUrl }: { profile: Profile; avatarUr
     await supabase.rpc("touch_presence", { p_online: false });
     // "local" signs out this device only, not every phone and laptop.
     await supabase.auth.signOut({ scope: "local" });
+    clearUrlCache();
     router.replace("/login");
   }
 

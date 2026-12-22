@@ -7,6 +7,7 @@ import { uploadFile, getSignedUrls } from "@/lib/storage";
 import { logActivity } from "@/lib/activity";
 import { PLACE_CATEGORIES } from "@/lib/place-category";
 import { COUNTRIES } from "@/lib/countries";
+import { Lightbox } from "@/components/ui/lightbox";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
@@ -21,6 +22,7 @@ export function PlaceDialog({
   onDeleted,
   profile,
   place,
+  defaultCountry = "",
 }: {
   open: boolean;
   onClose: () => void;
@@ -28,6 +30,7 @@ export function PlaceDialog({
   onDeleted?: () => void;
   profile: Profile;
   place?: Place | null;
+  defaultCountry?: string;
 }) {
   const supabase = createClient();
   const { push } = useToast();
@@ -39,6 +42,7 @@ export function PlaceDialog({
   const [date, setDate] = useState("");
   const [media, setMedia] = useState<(PlaceMedia & { url?: string })[]>([]);
   const [saving, setSaving] = useState(false);
+  const [viewing, setViewing] = useState<number | null>(null);
 
   useEffect(() => {
     if (place) {
@@ -57,7 +61,7 @@ export function PlaceDialog({
         });
     } else {
       setName("");
-      setCountry("");
+      setCountry(defaultCountry);
       setCategory("want_to_go");
       setDescription("");
       setNotes("");
@@ -226,13 +230,14 @@ export function PlaceDialog({
                 <div key={m.id} className="group relative h-16 w-16 overflow-hidden rounded-lg border border-border">
                   {m.url && (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={m.url} alt="" className="h-full w-full object-cover" />
+                    <img src={m.url} alt="" onClick={() => setViewing(media.indexOf(m))} className="h-full w-full cursor-zoom-in object-cover" />
                   )}
                   <button
                     onClick={() => handleDeletePhoto(m.id)}
-                    className="absolute inset-0 flex items-center justify-center bg-black/30 text-white transition-opacity sm:bg-black/40 sm:opacity-0 sm:group-hover:opacity-100"
+                    aria-label="Remove photo"
+                    className="absolute right-0.5 top-0.5 rounded-full bg-black/55 p-1 text-white transition-opacity sm:opacity-0 sm:group-hover:opacity-100"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <Trash2 className="h-3 w-3" />
                   </button>
                 </div>
               ))}
@@ -266,6 +271,9 @@ export function PlaceDialog({
           </Button>
         </div>
       </div>
+      {viewing !== null && (
+        <Lightbox bucket="world" paths={media.map((m) => m.storage_path)} start={viewing} onClose={() => setViewing(null)} />
+      )}
     </Dialog>
   );
 }

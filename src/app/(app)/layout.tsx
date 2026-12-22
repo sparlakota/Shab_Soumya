@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getCurrentProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
@@ -12,8 +13,10 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const supabase = await createClient();
   const avatarUrl = await getSignedUrl(supabase, "avatars", profile.avatar_path);
 
+  const sidebarCollapsed = (await cookies()).get("sidebar")?.value === "collapsed";
+
   return (
-    <AppShell profile={profile} partner={partner} avatarUrl={avatarUrl}>
+    <AppShell profile={profile} partner={partner} avatarUrl={avatarUrl} sidebarCollapsed={sidebarCollapsed}>
       {children}
     </AppShell>
   );

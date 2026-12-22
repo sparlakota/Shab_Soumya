@@ -8,7 +8,6 @@ import { PlaceDialog } from "@/components/world/place-dialog";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PLACE_CATEGORIES, categoryMeta } from "@/lib/place-category";
 import type { Place, Profile } from "@/lib/database.types";
 
@@ -18,6 +17,7 @@ export function WorldClient({ initialPlaces, profile }: { initialPlaces: Place[]
   const [selected, setSelected] = useState<Place | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [filter, setFilter] = useState<string | null>(null);
+  const [pickedCountry, setPickedCountry] = useState("");
 
   async function refresh() {
     const { data } = await supabase.from("places").select("*").order("created_at", { ascending: false });
@@ -35,7 +35,8 @@ export function WorldClient({ initialPlaces, profile }: { initialPlaces: Place[]
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function handleAddPlace() {
+  function handleAddPlace(country = "") {
+    setPickedCountry(country);
     setSelected(null);
     setDialogOpen(true);
   }
@@ -57,7 +58,7 @@ export function WorldClient({ initialPlaces, profile }: { initialPlaces: Place[]
           tagline="Places we've been. Places we're going."
           number="02"
           action={
-            <Button onClick={handleAddPlace}>
+            <Button onClick={() => handleAddPlace()}>
               <Plus className="h-4 w-4" /> Add place
             </Button>
           }
@@ -86,15 +87,13 @@ export function WorldClient({ initialPlaces, profile }: { initialPlaces: Place[]
           ))}
         </div>
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_320px]">
-          <div className="relative h-[420px] overflow-hidden border border-border sm:h-[560px]">
-            <WorldMap places={filtered} onSelectPlace={handleSelectPlace} />
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-[1fr_320px]">
+          <div className="relative isolate h-[420px] overflow-hidden rounded-3xl border-4 border-white shadow-[0_16px_40px_rgba(74,20,32,0.18)] sm:h-[560px]">
+            <WorldMap places={filtered} onSelectPlace={handleSelectPlace} onPickCountry={handleAddPlace} />
             {places.length === 0 && (
-              <div className="pointer-events-none absolute inset-0 z-[400] flex items-center justify-center bg-background/70 backdrop-blur-[2px]">
-                <div className="pointer-events-auto">
-                  <EmptyState icon={MapPin} title="Where should we go next?" description="Tap “Add place” and pick a country — the pin drops in automatically." />
-                </div>
-              </div>
+              <p className="pointer-events-none absolute left-1/2 top-4 z-[500] w-max max-w-[90%] -translate-x-1/2 rounded-full bg-card/95 px-4 py-2 text-center text-xs font-semibold shadow-md">
+                Where should we go next? Tap a country 💕
+              </p>
             )}
           </div>
           <div className="flex max-h-[560px] flex-col">
@@ -147,6 +146,7 @@ export function WorldClient({ initialPlaces, profile }: { initialPlaces: Place[]
           onDeleted={refresh}
           profile={profile}
           place={selected}
+          defaultCountry={pickedCountry}
         />
       </div>
     </div>

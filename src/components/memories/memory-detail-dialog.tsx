@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { getPreviewUrls, getSignedUrls } from "@/lib/storage";
+import { Lightbox } from "@/components/ui/lightbox";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
@@ -29,6 +30,8 @@ export function MemoryDetailDialog({
   const [tags, setTags] = useState("");
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const photos = memory?.memory_media.filter((m) => m.media_type !== "video").map((m) => m.storage_path) ?? [];
 
   useEffect(() => {
     if (!memory) return;
@@ -88,7 +91,13 @@ export function MemoryDetailDialog({
               <video key={m.id} src={urls[m.storage_path]} controls className="aspect-square w-full rounded-lg object-cover" />
             ) : (
               // eslint-disable-next-line @next/next/no-img-element
-              <img key={m.id} src={urls[m.storage_path]} alt="" className="aspect-square w-full rounded-lg object-cover" />
+              <img
+                key={m.id}
+                src={urls[m.storage_path]}
+                alt=""
+                onClick={() => setViewing(photos.indexOf(m.storage_path))}
+                className="aspect-square w-full cursor-zoom-in rounded-lg object-cover"
+              />
             )
           ) : (
             <div key={m.id} className="aspect-square w-full animate-pulse rounded-lg bg-border/50" />
@@ -123,6 +132,9 @@ export function MemoryDetailDialog({
           </Button>
         </div>
       </div>
+      {viewing !== null && (
+        <Lightbox bucket="memories" paths={photos} start={viewing} previews={urls} onClose={() => setViewing(null)} />
+      )}
     </Dialog>
   );
 }

@@ -12,6 +12,7 @@ const WorldMapInner = dynamic(() => import("./world-map-inner").then((m) => m.Wo
 export function WorldMap(props: {
   places: Place[];
   onSelectPlace: (place: Place) => void;
+  onPickCountry: (country: string) => void;
 }) {
   return <WorldMapInner {...props} />;
 }

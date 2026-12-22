@@ -146,23 +146,15 @@ body {
   animation: fade-slide-up 0.45s ease-out both;
 }
 
-/* ---------- Leaflet: rose/maroon map treatment ---------- */
+/* ---------- Leaflet: illustrated map ---------- */
 .leaflet-container {
-  background: #fbe4e8;
   font-family: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
 }
-.leaflet-popup-content-wrapper {
-  background: #fff3f5;
-  color: #4a1420;
-  border-radius: 14px;
-  border: 1px solid #f0c9d0;
-  box-shadow: 0 12px 32px rgba(74, 20, 32, 0.25);
-}
-.leaflet-popup-tip {
-  background: #fff3f5;
-}
-.leaflet-popup-close-button {
-  color: #8b4a56 !important;
+/* Cream sea with a soft polka-dot pattern. */
+.leaflet-container.cute-map {
+  background-color: #fff6ec;
+  background-image: radial-gradient(#ffd6c2 1.6px, transparent 1.6px);
+  background-size: 22px 22px;
 }
 .leaflet-control-zoom a {
   background: #fff3f5 !important;
@@ -172,44 +164,48 @@ body {
 .leaflet-control-zoom a:hover {
   background: #fbe4e8 !important;
 }
-.leaflet-control-attribution {
-  background: rgba(255, 243, 245, 0.85) !important;
-  color: #8b4a56 !important;
-}
-.leaflet-control-attribution a {
-  color: #7a1f2e !important;
-}
-/* CARTO Voyager tiles are already colorful and cute — just a light rose
-   wash to tie them into the palette, no heavy desaturation needed. */
-.leaflet-tile-pane {
-  filter: saturate(1.05) sepia(0.08) hue-rotate(-6deg) contrast(1.02);
-}
 
-/* Cute teardrop pins: pop in instead of appearing instantly, and lift
-   slightly on hover so the map feels alive rather than a flat overlay.
-   Animated on the inner wrapper only — see the comment in world-map-inner.tsx
-   for why the outer .place-pin-icon element must stay untouched. */
+/* Animated on the inner wrapper only; see world-map-inner.tsx. */
 .place-pin-inner {
+  display: flex;
+  width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid;
+  border-radius: 999px;
+  background: #ffffff;
+  font-size: 17px;
+  box-shadow: 0 4px 10px rgba(74, 20, 32, 0.3);
   animation: pin-pop 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) both;
   transition: transform 0.15s ease;
 }
 .place-pin-inner:hover {
-  transform: translateY(-3px) scale(1.06);
+  transform: translateY(-3px) scale(1.1);
 }
 @keyframes pin-pop {
   from { transform: scale(0) translateY(6px); opacity: 0; }
   to { transform: scale(1) translateY(0); opacity: 1; }
 }
+.map-doodle span {
+  display: block;
+  font-size: 24px;
+  text-align: center;
+  animation: bob 3.5s ease-in-out infinite;
+}
+@keyframes bob {
+  50% { transform: translateY(-5px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-doodle span { animation: none; }
+}
 
-/* Always-on place-name labels (replacing the tile basemap's own labels,
-   which we removed so every name reads in English, in our own hand). */
 .place-pin-label.leaflet-tooltip {
   background: #fff3f5;
   color: #4a1420;
   border: 1px solid #f0c9d0;
   border-radius: 999px;
   padding: 3px 10px;
-  font-family: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.01em;
