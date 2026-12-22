@@ -8,8 +8,9 @@ import type { Profile } from "@/lib/database.types";
 
 // Peer-to-peer calls. Supabase Realtime only carries the ringing and the
 // connection details; sound and picture go directly between the two browsers.
-// To add a relay (TURN) server for strict networks, add it to this list.
-const ICE_SERVERS: RTCIceServer[] = [
+// When the two can't reach each other directly, a relay (TURN) server from
+// /api/turn carries the call instead.
+const DIRECT_SERVERS: RTCIceServer[] = [
   { urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] },
 ];
 
@@ -106,6 +107,19 @@ export function useCall(profile: Profile, partner: Profile) {
   const ringTimer = useRef<number | undefined>(undefined);
   const limitTimer = useRef<number | undefined>(undefined);
   const tab = useRef("");
+  const relay = useRef<{ servers: RTCIceServer[]; at: number }>({ servers: [], at: 0 });
+
+  // Fetched before a call starts, and reused for an hour.
+  async function loadRelay() {
+    if (relay.current.servers.length && Date.now() - relay.current.at < 3_600_000) return;
+    try {
+      const response = await fetch("/api/turn", { signal: AbortSignal.timeout(5000) });
+      const { iceServers } = await response.json();
+      relay.current = { servers: iceServers ?? [], at: Date.now() };
+    } catch {
+      // Carry on without it; a direct connection may still work.
+    }
+  }
 
   const move = useCallback((next: CallPhase) => {
     phaseRef.current = next;
@@ -180,7 +194,7 @@ export function useCall(profile: Profile, partner: Profile) {
   }
 
   function createPeer(current: Call) {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: [...DIRECT_SERVERS, ...relay.current.servers] });
     const remote = new MediaStream();
     current.pc = pc;
     pc.ontrack = (e) => {
@@ -223,7 +237,7 @@ export function useCall(profile: Profile, partner: Profile) {
     call.current = current;
     setWithVideo(video);
     move("outgoing");
-    const stream = await getMedia(video);
+    const [stream] = await Promise.all([getMedia(video), loadRelay()]);
     // Hung up while the permission prompt was open.
     if (call.current !== current) return stream?.getTracks().forEach((t) => t.stop());
     if (!stream) return reset();
@@ -240,7 +254,8 @@ export function useCall(profile: Profile, partner: Profile) {
     if (!current || phaseRef.current !== "incoming") return;
     stopTimers();
     move("connecting");
-    const stream = await getMedia(current.video);
+    const [stream] = await Promise.all([getMedia(current.video), loadRelay()]);
+    current.steps.push(relay.current.servers.length ? "relay ready" : "no relay");
     if (call.current !== current) return stream?.getTracks().forEach((t) => t.stop());
     if (!stream) return end(undefined, true);
     attach(stream);
@@ -308,6 +323,7 @@ export function useCall(profile: Profile, partner: Profile) {
       current.peerTab = signal.tab;
       current.steps.push("they accepted");
       startConnecting();
+      current.steps.push(relay.current.servers.length ? "relay ready" : "no relay");
       const pc = createPeer(current);
       const stream = local.current!;
       // Both slots are always opened, so the camera can be switched on later.
