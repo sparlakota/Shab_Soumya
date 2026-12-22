@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { BellRing, Maximize2, Mic, MicOff, Minimize2, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
+import { BellRing, Maximize2, Mic, MicOff, Minimize2, MonitorOff, MonitorUp, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCall, type CallPhase } from "@/lib/use-call";
 import type { Profile } from "@/lib/database.types";
@@ -49,6 +49,8 @@ function useRingtone(phase: CallPhase) {
 
 const notificationState = () => (typeof Notification === "undefined" ? "unsupported" : Notification.permission);
 const noSubscribe = () => () => {};
+// Phone browsers can show a shared screen but can't share their own.
+const canShareScreen = () => !!navigator.mediaDevices?.getDisplayMedia && !/Android|iPhone|iPad/.test(navigator.userAgent);
 
 function Clock() {
   const [seconds, setSeconds] = useState(0);
@@ -76,7 +78,15 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
   const [large, setLarge] = useState(false);
   const permission = useSyncExternalStore(noSubscribe, notificationState, () => "unsupported");
   const [asked, setAsked] = useState(false);
+  const shareable = useSyncExternalStore(noSubscribe, canShareScreen, () => false);
   useRingtone(phase);
+
+  // A shared screen is hard to read in the small window, so enlarge it.
+  const [wasSharing, setWasSharing] = useState(false);
+  if (call.peerSharing !== wasSharing) {
+    setWasSharing(call.peerSharing);
+    if (call.peerSharing) setLarge(true);
+  }
 
   // Draw attention when the site is in a background tab.
   useEffect(() => {
@@ -179,6 +189,11 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
             <button type="button" onClick={() => setLarge(!large)} className="absolute right-2 top-2 rounded-full bg-black/45 p-2 hover:bg-black/70" aria-label={large ? "Make call window small" : "Make call window large"}>
               {large ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
+            {call.sharing && (
+              <p className="absolute bottom-2 left-2 rounded-full bg-accent px-3 py-1 text-xs font-medium text-accent-foreground">
+                You&apos;re sharing your screen
+              </p>
+            )}
           </div>
           <div className="flex justify-center gap-4 py-3">
             <button type="button" onClick={call.toggleMute} className={cn(ROUND, call.muted ? "bg-white text-[#2a0a10]" : "bg-white/15 hover:bg-white/25")} aria-label={call.muted ? "Unmute" : "Mute"} aria-pressed={call.muted}>
@@ -187,6 +202,11 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
             <button type="button" onClick={call.toggleCamera} className={cn(ROUND, call.cameraOn ? "bg-white text-[#2a0a10]" : "bg-white/15 hover:bg-white/25")} aria-label={call.cameraOn ? "Turn camera off" : "Turn camera on"} aria-pressed={call.cameraOn}>
               {call.cameraOn ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
             </button>
+            {shareable && (
+              <button type="button" onClick={call.toggleShare} disabled={phase !== "active"} className={cn(ROUND, "disabled:opacity-40", call.sharing ? "bg-white text-[#2a0a10]" : "bg-white/15 hover:bg-white/25")} aria-label={call.sharing ? "Stop sharing screen" : "Share screen"} title={call.sharing ? "Stop sharing screen" : "Share screen"} aria-pressed={call.sharing}>
+                {call.sharing ? <MonitorOff className="h-5 w-5" /> : <MonitorUp className="h-5 w-5" />}
+              </button>
+            )}
             <button type="button" onClick={call.hangUp} className={cn(ROUND, "bg-danger hover:opacity-85")} aria-label="Hang up">
               <PhoneOff className="h-5 w-5" />
             </button>

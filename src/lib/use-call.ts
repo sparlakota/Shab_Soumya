@@ -28,6 +28,7 @@ type Signal = {
   to?: string;
   video?: boolean;
   on?: boolean;
+  screen?: boolean;
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
   text?: string;
@@ -121,6 +122,8 @@ export function useCall(profile: Profile, partner: Profile) {
   const [muted, setMuted] = useState(false);
   const [cameraOn, setCameraOn] = useState(false);
   const [peerCameraOn, setPeerCameraOn] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [peerSharing, setPeerSharing] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [report, setReport] = useState<string | null>(null);
@@ -134,6 +137,7 @@ export function useCall(profile: Profile, partner: Profile) {
   const ringTimer = useRef<number | undefined>(undefined);
   const limitTimer = useRef<number | undefined>(undefined);
   const tab = useRef("");
+  const screen = useRef<{ stream: MediaStream; mixer: AudioContext | null } | null>(null);
   const relay = useRef<{ servers: RTCIceServer[]; at: number }>({ servers: [], at: 0 });
 
   // Fetched before a call starts, and reused for an hour.
@@ -169,8 +173,17 @@ export function useCall(profile: Profile, partner: Profile) {
     window.clearTimeout(limitTimer.current);
   };
 
+  const releaseScreen = () => {
+    screen.current?.stream.getTracks().forEach((t) => t.stop());
+    screen.current?.mixer?.close();
+    screen.current = null;
+  };
+
   const reset = useCallback(() => {
     stopTimers();
+    releaseScreen();
+    setSharing(false);
+    setPeerSharing(false);
     call.current?.pc?.close();
     call.current = null;
     local.current?.getTracks().forEach((t) => t.stop());
@@ -358,7 +371,10 @@ export function useCall(profile: Profile, partner: Profile) {
     if (signal.type === "decline") end(`${partner.display_name} declined.`, false);
     else if (signal.type === "busy") end(`${partner.display_name} is on another call.`, false);
     else if (signal.type === "hangup") end("Call ended.", false);
-    else if (signal.type === "camera") setPeerCameraOn(!!signal.on);
+    else if (signal.type === "camera") {
+      setPeerCameraOn(!!signal.on);
+      setPeerSharing(!!signal.screen);
+    }
     else if (signal.type === "accept" && phaseRef.current === "outgoing") {
       current.peerTab = signal.tab;
       current.steps.push("they accepted");
@@ -455,13 +471,13 @@ export function useCall(profile: Profile, partner: Profile) {
       // Stopping the track also turns the camera light off.
       existing.stop();
       stream.removeTrack(existing);
-      await sender?.replaceTrack(null);
+      if (!screen.current) await sender?.replaceTrack(null);
     } else {
       try {
         const [track] = (await navigator.mediaDevices.getUserMedia({ video: true })).getVideoTracks();
         if (call.current !== current) return track.stop();
         stream.addTrack(track);
-        await sender?.replaceTrack(track);
+        if (!screen.current) await sender?.replaceTrack(track);
         on = true;
       } catch {
         return push("Couldn't use the camera.", "error");
@@ -469,7 +485,58 @@ export function useCall(profile: Profile, partner: Profile) {
     }
     setCameraOn(on);
     setLocalStream(new MediaStream(stream.getTracks()));
-    send({ type: "camera", callId: current.id, to: current.peerTab ?? undefined, on });
+    tellPicture(current, on);
+  }
+
+  const senderFor = (current: Call, kind: "audio" | "video") =>
+    current.pc?.getTransceivers().find((t) => t.receiver.track.kind === kind)?.sender;
+
+  /** Lets the other side know whether to show our video, and what it is. */
+  function tellPicture(current: Call, cameraIsOn: boolean) {
+    const shared = !!screen.current;
+    send({ type: "camera", callId: current.id, to: current.peerTab ?? undefined, on: shared || cameraIsOn, screen: shared });
+  }
+
+  async function stopSharing() {
+    const current = call.current;
+    if (!current || !screen.current) return;
+    releaseScreen();
+    setSharing(false);
+    const camera = local.current?.getVideoTracks()[0] ?? null;
+    await senderFor(current, "video")?.replaceTrack(camera);
+    await senderFor(current, "audio")?.replaceTrack(local.current?.getAudioTracks()[0] ?? null);
+    tellPicture(current, !!camera);
+  }
+
+  // The screen takes the camera's place in the call, so nothing has to reconnect.
+  async function toggleShare() {
+    if (screen.current) return stopSharing();
+    const current = call.current;
+    if (!current || phaseRef.current !== "active") return;
+    let shared: MediaStream;
+    try {
+      shared = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    } catch {
+      return; // Closed the picker without choosing anything.
+    }
+    if (call.current !== current || screen.current) return shared.getTracks().forEach((t) => t.stop());
+    const [picture] = shared.getVideoTracks();
+    let mixer: AudioContext | null = null;
+    const mic = local.current?.getAudioTracks()[0];
+    // If sound was shared too, send it mixed with the microphone.
+    if (shared.getAudioTracks().length && mic) {
+      mixer = new AudioContext();
+      const out = mixer.createMediaStreamDestination();
+      mixer.createMediaStreamSource(new MediaStream([mic])).connect(out);
+      mixer.createMediaStreamSource(new MediaStream(shared.getAudioTracks())).connect(out);
+      await senderFor(current, "audio")?.replaceTrack(out.stream.getAudioTracks()[0]);
+    }
+    screen.current = { stream: shared, mixer };
+    // Fired by the browser's own "Stop sharing" button.
+    picture.onended = () => void stopSharing();
+    await senderFor(current, "video")?.replaceTrack(picture);
+    setSharing(true);
+    tellPicture(current, true);
   }
 
   return {
@@ -478,6 +545,9 @@ export function useCall(profile: Profile, partner: Profile) {
     muted,
     cameraOn,
     peerCameraOn,
+    sharing,
+    peerSharing,
+    toggleShare,
     localStream,
     remoteStream,
     report,
