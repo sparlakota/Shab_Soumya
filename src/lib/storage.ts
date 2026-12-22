@@ -35,10 +35,58 @@ export async function getSignedUrls(
   bucket: Bucket,
   paths: (string | null | undefined)[]
 ): Promise<Record<string, string>> {
-  const entries = await Promise.all(
-    paths.filter(Boolean).map(async (p) => [p as string, await getSignedUrl(supabase, bucket, p)] as const)
+  const result: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const path of paths) {
+    if (!path) continue;
+    const cached = urlCache.get(`${bucket}/${path}`);
+    if (cached && cached.expires > Date.now()) result[path] = cached.url;
+    else missing.push(path);
+  }
+  if (missing.length === 0) return result;
+
+  // One request for the whole batch instead of one per file.
+  const { data } = await supabase.storage.from(bucket).createSignedUrls(missing, 3600);
+  for (const item of data ?? []) {
+    if (item.error || !item.path || !item.signedUrl) continue;
+    urlCache.set(`${bucket}/${item.path}`, { url: item.signedUrl, expires: Date.now() + 3540 * 1000 });
+    result[item.path] = item.signedUrl;
+  }
+  return result;
+}
+
+export const thumbPath = (path: string) => `thumbs/${path}.jpg`;
+
+/** Signed URLs of the small copies of photos, falling back to the original
+ * for anything without one. Keyed by the original path. */
+export async function getPreviewUrls(
+  supabase: SupabaseClient<Database>,
+  bucket: Bucket,
+  paths: string[]
+): Promise<Record<string, string>> {
+  const thumbs = await getSignedUrls(supabase, bucket, paths.map(thumbPath));
+  const originals = await getSignedUrls(supabase, bucket, paths.filter((p) => !thumbs[thumbPath(p)]));
+  return Object.fromEntries(
+    paths.map((p) => [p, thumbs[thumbPath(p)] ?? originals[p]]).filter(([, url]) => url)
   );
-  return Object.fromEntries(entries.filter(([, url]) => url)) as Record<string, string>;
+}
+
+/** Shrinks an image in the browser and uploads it next to the original.
+ * Best effort: if the browser can't decode it, the original is shown instead. */
+export async function uploadThumb(supabase: SupabaseClient<Database>, bucket: Bucket, path: string, file: File) {
+  if (!file.type.startsWith("image/")) return;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.8));
+    if (blob) await supabase.storage.from(bucket).upload(thumbPath(path), blob, { cacheControl: "3600" });
+  } catch {
+    // ignore
+  }
 }
 
 export function buildStoragePath(userId: string, file: File) {

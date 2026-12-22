@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { format } from "date-fns";
 import { Plus, Pencil, Images } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { getSignedUrls } from "@/lib/storage";
+import { getPreviewUrls, getSignedUrls } from "@/lib/storage";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -46,9 +46,14 @@ export function MemoriesClient({
   }, []);
 
   useEffect(() => {
-    const allPaths = memories.flatMap((m) => m.memory_media.map((mm) => mm.storage_path));
-    if (allPaths.length === 0) return;
-    getSignedUrls(supabase, "memories", allPaths).then((u) => setUrls((prev) => ({ ...prev, ...u })));
+    const media = memories.flatMap((m) => m.memory_media);
+    if (media.length === 0) return;
+    const pathsOf = (video: boolean) =>
+      media.filter((mm) => (mm.media_type === "video") === video).map((mm) => mm.storage_path);
+    Promise.all([
+      getPreviewUrls(supabase, "memories", pathsOf(false)),
+      getSignedUrls(supabase, "memories", pathsOf(true)),
+    ]).then(([images, videos]) => setUrls((prev) => ({ ...prev, ...images, ...videos })));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memories]);
 
@@ -100,10 +105,10 @@ export function MemoriesClient({
                   <div key={media.id} className="aspect-square overflow-hidden rounded-lg border border-border bg-card">
                     {urls[media.storage_path] ? (
                       media.media_type === "video" ? (
-                        <video src={urls[media.storage_path]} className="h-full w-full object-cover" muted controls />
+                        <video src={urls[media.storage_path]} className="h-full w-full object-cover" muted controls preload="metadata" />
                       ) : (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={urls[media.storage_path]} alt="" className="h-full w-full object-cover" />
+                        <img src={urls[media.storage_path]} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
                       )
                     ) : (
                       <div className="h-full w-full animate-pulse bg-border/40" />

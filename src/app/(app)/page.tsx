@@ -4,7 +4,7 @@ import Image from "next/image";
 import { Gamepad2, Map, ListChecks, Images, HeartHandshake, ArrowRight, CalendarHeart } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
-import { getSignedUrl } from "@/lib/storage";
+import { getPreviewUrls, getSignedUrl } from "@/lib/storage";
 import { LiveStatusSection } from "@/components/home/live-status-section";
 import { StatCard } from "@/components/home/stat-card";
 import { ActivityFeed } from "@/components/home/activity-feed";
@@ -70,11 +70,10 @@ export default async function HomePage() {
     getSignedUrl(supabase, "avatars", partner.avatar_path),
   ]);
 
-  const memoryPreviewUrl = recentMemoryMedia
-    ? await getSignedUrl(supabase, "memories", recentMemoryMedia.storage_path)
-    : null;
-
-  const heroPhotoUrl = await getSignedUrl(supabase, "memories", HERO_PHOTO_PATH);
+  const recentPath = recentMemoryMedia?.storage_path;
+  const previews = await getPreviewUrls(supabase, "memories", recentPath ? [HERO_PHOTO_PATH, recentPath] : [HERO_PHOTO_PATH]);
+  const memoryPreviewUrl = recentPath ? (previews[recentPath] ?? null) : null;
+  const heroPhotoUrl = previews[HERO_PHOTO_PATH];
 
   const upcoming = nextTripPlace ?? upcomingWishlist ?? null;
   const upcomingLabel = nextTripPlace
@@ -114,6 +113,7 @@ export default async function HomePage() {
             sizes="(min-width: 640px) 576px, 100vw"
             className="h-full w-full object-cover"
             priority
+            unoptimized
           />
         </div>
       )}

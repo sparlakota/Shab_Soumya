@@ -82,7 +82,7 @@ export function FightDetailClient({
     if (!perspectiveText.trim()) return;
     setSubmittingPerspective(true);
     try {
-      await supabase.from("fight_perspectives").insert({
+      const { error } = await supabase.from("fight_perspectives").insert({
         fight_id: fight.id,
         user_id: profile.id,
         feelings,
@@ -90,6 +90,7 @@ export function FightDetailClient({
         perspective: perspectiveText.trim(),
         other_perspective_guess: otherGuess || null,
       });
+      if (error) throw error;
       if (fight.status === "unresolved") {
         await supabase.from("fights").update({ status: "discussing" }).eq("id", fight.id);
       }

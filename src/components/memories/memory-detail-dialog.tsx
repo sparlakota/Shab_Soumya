@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { getSignedUrls } from "@/lib/storage";
+import { getPreviewUrls, getSignedUrls } from "@/lib/storage";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
@@ -36,7 +36,12 @@ export function MemoryDetailDialog({
     setLocation(memory.location ?? "");
     setDate(memory.memory_date);
     setTags(memory.tags.join(", "));
-    getSignedUrls(supabase, "memories", memory.memory_media.map((m) => m.storage_path)).then(setUrls);
+    const pathsOf = (video: boolean) =>
+      memory.memory_media.filter((m) => (m.media_type === "video") === video).map((m) => m.storage_path);
+    Promise.all([
+      getPreviewUrls(supabase, "memories", pathsOf(false)),
+      getSignedUrls(supabase, "memories", pathsOf(true)),
+    ]).then(([images, videos]) => setUrls({ ...images, ...videos }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [memory]);
 
@@ -44,7 +49,7 @@ export function MemoryDetailDialog({
     if (!memory) return;
     setSaving(true);
     try {
-      await supabase
+      const { error } = await supabase
         .from("memories")
         .update({
           caption: caption || null,
@@ -53,6 +58,7 @@ export function MemoryDetailDialog({
           tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
         })
         .eq("id", memory.id);
+      if (error) throw error;
       push("Saved.", "success");
       onSaved();
       onClose();
@@ -64,8 +70,9 @@ export function MemoryDetailDialog({
   }
 
   async function handleDelete() {
-    if (!memory) return;
-    await supabase.from("memories").delete().eq("id", memory.id);
+    if (!memory || !window.confirm("Delete this memory and all its photos? This can't be undone.")) return;
+    const { error } = await supabase.from("memories").delete().eq("id", memory.id);
+    if (error) return push("Couldn't delete that. Try again.", "error");
     onDeleted();
     onClose();
   }

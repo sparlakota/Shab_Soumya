@@ -23,6 +23,7 @@ export function ProfileForm({ profile, avatarUrl }: { profile: Profile; avatarUr
   const [birthday, setBirthday] = useState(profile.birthday ?? "");
   const [avatar, setAvatar] = useState(avatarUrl);
   const [saving, setSaving] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   async function handleAvatarChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -32,7 +33,8 @@ export function ProfileForm({ profile, avatarUrl }: { profile: Profile; avatarUr
     try {
       const supabase = createClient();
       const path = await uploadFile(supabase, "avatars", profile.id, file);
-      await supabase.from("profiles").update({ avatar_path: path }).eq("id", profile.id);
+      const { error } = await supabase.from("profiles").update({ avatar_path: path }).eq("id", profile.id);
+      if (error) throw error;
       const url = await getSignedUrl(supabase, "avatars", path);
       setAvatar(url);
       push("Photo updated.", "success");
@@ -68,10 +70,11 @@ export function ProfileForm({ profile, avatarUrl }: { profile: Profile; avatarUr
 
   async function handleLogout() {
     const supabase = createClient();
+    setLoggingOut(true);
     await supabase.rpc("touch_presence", { p_online: false });
-    await supabase.auth.signOut();
+    // "local" signs out this device only, not every phone and laptop.
+    await supabase.auth.signOut({ scope: "local" });
     router.replace("/login");
-    router.refresh();
   }
 
   return (
@@ -137,9 +140,9 @@ export function ProfileForm({ profile, avatarUrl }: { profile: Profile; avatarUr
         </CardContent>
       </Card>
 
-      <Button variant="outline" onClick={handleLogout} className="w-full text-danger hover:bg-danger/5">
+      <Button variant="outline" onClick={handleLogout} disabled={loggingOut} className="w-full text-danger hover:bg-danger/5">
         <LogOut className="h-4 w-4" />
-        Log out
+        {loggingOut ? "Logging out…" : "Log out"}
       </Button>
     </div>
   );

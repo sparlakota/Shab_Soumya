@@ -94,22 +94,21 @@ export function GuessMe({ game, profile, partner }: { game: Game; profile: Profi
     };
   }, [supabase, game.id, load]);
 
+  const sessionId = session?.id;
   useEffect(() => {
-    if (!session) return;
+    if (!sessionId) return;
     const channel = supabase
-      .channel(`guess-me-session-${session.id}`)
+      .channel(`guess-me-session-${sessionId}`)
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "guess_me_entries", filter: `session_id=eq.${session.id}` },
+        { event: "*", schema: "public", table: "guess_me_entries", filter: `session_id=eq.${sessionId}` },
         load
       )
       .subscribe();
-    const poll = setInterval(load, 4000);
     return () => {
       supabase.removeChannel(channel);
-      clearInterval(poll);
     };
-  }, [session, supabase, load]);
+  }, [sessionId, supabase, load]);
 
   const categoriesWithCounts = CATEGORIES.map((c) => ({
     ...c,

@@ -77,7 +77,7 @@ export function WishlistDialog({
     setSaving(true);
     try {
       if (item) {
-        await supabase
+        const { error } = await supabase
           .from("wishlist_items")
           .update({
             title: title.trim(),
@@ -88,8 +88,9 @@ export function WishlistDialog({
             image_path: imagePath,
           })
           .eq("id", item.id);
+        if (error) throw error;
       } else {
-        const { data: created } = await supabase
+        const { data: created, error } = await supabase
           .from("wishlist_items")
           .insert({
             title: title.trim(),
@@ -102,6 +103,7 @@ export function WishlistDialog({
           })
           .select()
           .single();
+        if (error) throw error;
         if (created) {
           await logActivity(supabase, {
             actionType: "wishlist_added",
@@ -122,7 +124,7 @@ export function WishlistDialog({
   }
 
   async function handleDelete() {
-    if (!item) return;
+    if (!item || !window.confirm(`Delete "${item.title}"? This can't be undone.`)) return;
     await supabase.from("wishlist_items").delete().eq("id", item.id);
     onDeleted?.();
     onClose();

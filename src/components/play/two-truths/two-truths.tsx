@@ -83,22 +83,21 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
     };
   }, [supabase, game.id, load]);
 
+  const sessionId = session?.id;
   useEffect(() => {
-    if (!session) return;
+    if (!sessionId) return;
     const channel = supabase
-      .channel(`ttal-session-${session.id}`)
+      .channel(`ttal-session-${sessionId}`)
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "ttal_guesses", filter: `session_id=eq.${session.id}` },
+        { event: "*", schema: "public", table: "ttal_guesses", filter: `session_id=eq.${sessionId}` },
         load
       )
       .subscribe();
-    const poll = setInterval(load, 4000);
     return () => {
       supabase.removeChannel(channel);
-      clearInterval(poll);
     };
-  }, [session, supabase, load]);
+  }, [sessionId, supabase, load]);
 
   async function submitRound() {
     if (drafts.some((d) => !d.trim())) return;

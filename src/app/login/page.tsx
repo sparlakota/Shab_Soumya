@@ -34,13 +34,17 @@ export default function LoginPage() {
       email: selected.email,
       password,
     });
-    setLoading(false);
     if (signInError) {
-      setError("That password doesn't look right. Try again.");
+      setLoading(false);
+      setError(
+        signInError.code === "invalid_credentials"
+          ? "That password doesn't look right. Try again."
+          : "Couldn't reach the server. Check your connection; if it keeps happening, the database may be paused."
+      );
       return;
     }
+    // Stay in the loading state until the home page takes over.
     router.replace("/");
-    router.refresh();
   }
 
   return (

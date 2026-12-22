@@ -79,6 +79,7 @@ export function RulesClient({ initialRules, profile, partner }: { initialRules: 
   }
 
   async function handleDelete(id: string) {
+    if (!window.confirm("Delete this rule?")) return;
     await supabase.from("rules").delete().eq("id", id);
     refresh();
   }
@@ -134,7 +135,7 @@ export function RulesClient({ initialRules, profile, partner }: { initialRules: 
                   )}
                 </div>
                 {editingId !== rule.id && (
-                  <div className="flex shrink-0 gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                  <div className="flex shrink-0 gap-1 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
                     <button onClick={() => startEdit(rule)} className="rounded-full p-1.5 text-muted-foreground hover:bg-foreground/5 hover:text-foreground">
                       <Pencil className="h-3.5 w-3.5" />
                     </button>

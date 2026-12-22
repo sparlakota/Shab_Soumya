@@ -40,13 +40,14 @@ export function ComposeNoteDialog({
       let imagePath: string | null = null;
       if (image) imagePath = await uploadFile(supabase, "little-things", profile.id, image);
 
-      await supabase.from("little_things").insert({
+      const { error } = await supabase.from("little_things").insert({
         from_user: profile.id,
         category,
         message: message.trim(),
         image_path: imagePath,
         reveal_at: revealAt ? new Date(revealAt).toISOString() : null,
       });
+      if (error) throw error;
       await logActivity(supabase, {
         actionType: "little_thing_sent",
         description: `${profile.display_name} left something for ${partnerName}.`,

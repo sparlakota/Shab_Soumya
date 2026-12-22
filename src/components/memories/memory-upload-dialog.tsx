@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { uploadFile } from "@/lib/storage";
+import { format } from "date-fns";
+import { uploadFile, uploadThumb } from "@/lib/storage";
 import { logActivity } from "@/lib/activity";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -26,7 +27,7 @@ export function MemoryUploadDialog({
   const [files, setFiles] = useState<File[]>([]);
   const [caption, setCaption] = useState("");
   const [location, setLocation] = useState("");
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [tags, setTags] = useState("");
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -35,7 +36,7 @@ export function MemoryUploadDialog({
     setFiles([]);
     setCaption("");
     setLocation("");
-    setDate(new Date().toISOString().slice(0, 10));
+    setDate(format(new Date(), "yyyy-MM-dd"));
     setTags("");
     setProgress(0);
   }
@@ -63,11 +64,13 @@ export function MemoryUploadDialog({
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const path = await uploadFile(supabase, "memories", profile.id, file);
-        await supabase.from("memory_media").insert({
+        await uploadThumb(supabase, "memories", path, file);
+        const { error: mediaError } = await supabase.from("memory_media").insert({
           memory_id: memory.id,
           storage_path: path,
           media_type: file.type.startsWith("video") ? "video" : "image",
         });
+        if (mediaError) throw mediaError;
         setProgress(Math.round(((i + 1) / files.length) * 100));
       }
 

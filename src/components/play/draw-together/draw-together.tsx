@@ -89,6 +89,9 @@ export function DrawTogether({ game, profile, partner }: { game: Game; profile: 
       const { error } = await supabase.storage.from("memories").upload(path, file, { cacheControl: "3600" });
       if (error) throw error;
       await round.submitAnswer(path);
+      if (round.session) {
+        await supabase.from("drawings").insert({ session_id: round.session.id, user_id: profile.id, storage_path: path });
+      }
     } catch {
       push("Couldn't save that drawing. Try again.", "error");
     } finally {

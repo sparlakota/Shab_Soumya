@@ -82,21 +82,23 @@ export function useSimultaneousRound({
     };
   }, [supabase, gameId, loadOpenSession]);
 
-  // Session-level: players joining, answers locking in.
+  // Session-level: players joining, answers locking in. Keyed on the id, not the
+  // session object, which is new on every poll.
+  const sessionId = session?.id;
   useEffect(() => {
-    if (!session) return;
+    if (!sessionId) return;
     const refetch = async () => {
       const [{ data: p }, { data: a }] = await Promise.all([
-        supabase.from("game_players").select("*").eq("session_id", session.id),
-        supabase.from("game_answers").select("*").eq("session_id", session.id),
+        supabase.from("game_players").select("*").eq("session_id", sessionId),
+        supabase.from("game_answers").select("*").eq("session_id", sessionId),
       ]);
       setPlayers(p ?? []);
       setAnswers(a ?? []);
     };
     const channel = supabase
-      .channel(`session-${session.id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_players", filter: `session_id=eq.${session.id}` }, refetch)
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_answers", filter: `session_id=eq.${session.id}` }, refetch)
+      .channel(`session-${sessionId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "game_players", filter: `session_id=eq.${sessionId}` }, refetch)
+      .on("postgres_changes", { event: "*", schema: "public", table: "game_answers", filter: `session_id=eq.${sessionId}` }, refetch)
       .subscribe();
     // Safety net alongside the subscription — see the comment on the lobby-level effect above.
     const poll = setInterval(refetch, 4000);
@@ -104,7 +106,7 @@ export function useSimultaneousRound({
       supabase.removeChannel(channel);
       clearInterval(poll);
     };
-  }, [supabase, session]);
+  }, [supabase, sessionId]);
 
   // Drive the 3-2-1 reveal once both answers are in.
   useEffect(() => {

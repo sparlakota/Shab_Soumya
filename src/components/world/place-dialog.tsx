@@ -71,14 +71,15 @@ export function PlaceDialog({
     try {
       if (place) {
         if (!name.trim()) return;
-        await supabase
+        const { error } = await supabase
           .from("places")
           .update({ name: name.trim(), category, description: description || null, notes: notes || null, place_date: date || null })
           .eq("id", place.id);
+        if (error) throw error;
       } else {
         const picked = COUNTRIES.find((c) => c.name === country);
         if (!picked) return;
-        const { data: created } = await supabase
+        const { data: created, error } = await supabase
           .from("places")
           .insert({
             name: picked.name,
@@ -92,6 +93,7 @@ export function PlaceDialog({
           })
           .select()
           .single();
+        if (error) throw error;
         if (created) {
           await logActivity(supabase, {
             actionType: "place_added",
@@ -128,12 +130,13 @@ export function PlaceDialog({
   }
 
   async function handleDeletePhoto(id: string) {
+    if (!window.confirm("Remove this photo?")) return;
     await supabase.from("place_media").delete().eq("id", id);
     setMedia((prev) => prev.filter((m) => m.id !== id));
   }
 
   async function handleDelete() {
-    if (!place) return;
+    if (!place || !window.confirm(`Delete ${place.name}? This can't be undone.`)) return;
     await supabase.from("places").delete().eq("id", place.id);
     onDeleted?.();
     onClose();
@@ -227,7 +230,7 @@ export function PlaceDialog({
                   )}
                   <button
                     onClick={() => handleDeletePhoto(m.id)}
-                    className="absolute inset-0 flex items-center justify-center bg-black/0 text-white opacity-0 transition-opacity group-hover:bg-black/40 group-hover:opacity-100"
+                    className="absolute inset-0 flex items-center justify-center bg-black/30 text-white transition-opacity sm:bg-black/40 sm:opacity-0 sm:group-hover:opacity-100"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
