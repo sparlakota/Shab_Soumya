@@ -37,7 +37,43 @@ type Call = {
   peerTab: string | null;
   pc: RTCPeerConnection | null;
   queued: RTCIceCandidateInit[];
+  // For the report shown when a call fails to connect.
+  steps: string[];
+  mine: string[];
+  theirs: string[];
 };
+
+/** What kind of network route a candidate is. Never includes the address. */
+function routeKind(candidate: string) {
+  const type = / typ (\w+)/.exec(candidate)?.[1] ?? "unknown";
+  return candidate.includes(".local ") ? `${type} (hidden address)` : type;
+}
+
+function summarise(kinds: string[]) {
+  const counts = new Map<string, number>();
+  for (const k of kinds) counts.set(k, (counts.get(k) ?? 0) + 1);
+  return [...counts].map(([k, n]) => `${n} ${k}`).join(", ") || "none";
+}
+
+function describe(call: Call) {
+  return [
+    `Steps: ${call.steps.join(" > ") || "none"}`,
+    `Routes from this laptop: ${summarise(call.mine)}`,
+    `Routes from the other laptop: ${summarise(call.theirs)}`,
+    `Connection: ${call.pc?.iceConnectionState ?? "not started"} / ${call.pc?.signalingState ?? "-"}`,
+  ].join("\n");
+}
+
+const newCall = (id: string, video: boolean, peerTab: string | null): Call => ({
+  id,
+  video,
+  peerTab,
+  pc: null,
+  queued: [],
+  steps: [],
+  mine: [],
+  theirs: [],
+});
 
 /** The channel name is built from values only the two signed-in accounts can
  * read, so someone holding just the public API key cannot join and listen. */
@@ -59,6 +95,7 @@ export function useCall(profile: Profile, partner: Profile) {
   const [peerCameraOn, setPeerCameraOn] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [report, setReport] = useState<string | null>(null);
 
   // Signals arrive outside React's render cycle, so the live values are refs.
   const phaseRef = useRef<CallPhase>("idle");
@@ -109,6 +146,7 @@ export function useCall(profile: Profile, partner: Profile) {
     (message?: string, tellPeer = true) => {
       const current = call.current;
       if (!current) return;
+      if (phaseRef.current === "connecting") setReport(describe(current));
       if (tellPeer) send({ type: "hangup", callId: current.id, to: current.peerTab ?? undefined });
       reset();
       if (message) push(message, "info");
@@ -150,6 +188,7 @@ export function useCall(profile: Profile, partner: Profile) {
       setRemoteStream(new MediaStream(remote.getTracks()));
     };
     pc.onicecandidate = (e) => {
+      if (e.candidate) current.mine.push(routeKind(e.candidate.candidate));
       if (e.candidate) send({ type: "ice", callId: current.id, to: current.peerTab!, candidate: e.candidate.toJSON() });
     };
     pc.onconnectionstatechange = () => {
@@ -179,7 +218,8 @@ export function useCall(profile: Profile, partner: Profile) {
   async function start(video: boolean) {
     if (phaseRef.current !== "idle") return;
     if (!ready.current) return push("Still connecting. Try again in a moment.", "info");
-    const current: Call = { id: crypto.randomUUID(), video, peerTab: null, pc: null, queued: [] };
+    const current = newCall(crypto.randomUUID(), video, null);
+    setReport(null);
     call.current = current;
     setWithVideo(video);
     move("outgoing");
@@ -204,6 +244,7 @@ export function useCall(profile: Profile, partner: Profile) {
     if (call.current !== current) return stream?.getTracks().forEach((t) => t.stop());
     if (!stream) return end(undefined, true);
     attach(stream);
+    current.steps.push("accepted");
     // Timed from here, so a slow answer to the permission prompt doesn't count.
     startConnecting();
     send({ type: "accept", callId: current.id, to: current.peerTab! });
@@ -232,7 +273,8 @@ export function useCall(profile: Profile, partner: Profile) {
         return;
       }
     }
-    call.current = { id: signal.callId, video: !!signal.video, peerTab: signal.tab, pc: null, queued: [] };
+    call.current = newCall(signal.callId, !!signal.video, signal.tab);
+    setReport(null);
     setWithVideo(!!signal.video);
     move("incoming");
     expireIncoming();
@@ -264,6 +306,7 @@ export function useCall(profile: Profile, partner: Profile) {
     else if (signal.type === "camera") setPeerCameraOn(!!signal.on);
     else if (signal.type === "accept" && phaseRef.current === "outgoing") {
       current.peerTab = signal.tab;
+      current.steps.push("they accepted");
       startConnecting();
       const pc = createPeer(current);
       const stream = local.current!;
@@ -272,7 +315,9 @@ export function useCall(profile: Profile, partner: Profile) {
       pc.addTransceiver(stream.getVideoTracks()[0] ?? "video", { direction: "sendrecv" });
       await pc.setLocalDescription();
       send({ type: "offer", callId: current.id, to: signal.tab, sdp: pc.localDescription!.toJSON() });
+      current.steps.push("offer sent");
     } else if (signal.type === "offer" && signal.sdp) {
+      current.steps.push("offer received");
       const pc = createPeer(current);
       await pc.setRemoteDescription(signal.sdp);
       for (const transceiver of pc.getTransceivers()) {
@@ -282,11 +327,14 @@ export function useCall(profile: Profile, partner: Profile) {
       }
       await pc.setLocalDescription();
       send({ type: "answer", callId: current.id, to: signal.tab, sdp: pc.localDescription!.toJSON() });
+      current.steps.push("answer sent");
       for (const c of current.queued.splice(0)) await pc.addIceCandidate(c);
     } else if (signal.type === "answer" && signal.sdp && current.pc) {
+      current.steps.push("answer received");
       await current.pc.setRemoteDescription(signal.sdp);
       for (const c of current.queued.splice(0)) await current.pc.addIceCandidate(c);
     } else if (signal.type === "ice" && signal.candidate) {
+      current.theirs.push(routeKind(signal.candidate.candidate ?? ""));
       if (current.pc?.remoteDescription) await current.pc.addIceCandidate(signal.candidate);
       else current.queued.push(signal.candidate);
     }
@@ -376,6 +424,8 @@ export function useCall(profile: Profile, partner: Profile) {
     peerCameraOn,
     localStream,
     remoteStream,
+    report,
+    clearReport: () => setReport(null),
     start,
     accept,
     decline,

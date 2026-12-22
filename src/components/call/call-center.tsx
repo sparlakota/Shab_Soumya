@@ -120,6 +120,16 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
         </button>
       </div>
 
+      {call.report && phase === "idle" && (
+        <div role="status" className="fixed bottom-24 left-3 z-[3500] max-w-[calc(100%-1.5rem)] rounded-2xl border border-border bg-card p-4 text-xs shadow-xl lg:bottom-4">
+          <p className="mb-2 font-semibold">Call report (screenshot this)</p>
+          <pre className="whitespace-pre-wrap font-mono">{call.report}</pre>
+          <button type="button" onClick={call.clearReport} className="mt-3 font-semibold text-accent">
+            Close
+          </button>
+        </div>
+      )}
+
       {phase === "incoming" && (
         <div role="alertdialog" aria-label={`${name} is calling`} className="fixed inset-0 z-[4000] flex items-center justify-center bg-[#2a0a10]/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-xs rounded-3xl border border-border bg-card p-8 text-center shadow-2xl">
