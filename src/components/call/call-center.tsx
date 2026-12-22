@@ -121,7 +121,7 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
       </div>
 
       {call.report && phase === "idle" && (
-        <div role="status" className="fixed bottom-24 left-3 z-[3500] max-w-[calc(100%-1.5rem)] rounded-2xl border border-border bg-card p-4 text-xs shadow-xl lg:bottom-4">
+        <div role="status" className="fixed bottom-24 left-3 z-[3500] max-w-[calc(100%-1.5rem)] rounded-2xl border border-border bg-card p-4 text-xs shadow-xl lg:bottom-4 max-h-[75vh] overflow-y-auto">
           <p className="mb-2 font-semibold">Call report (screenshot this)</p>
           <pre className="whitespace-pre-wrap font-mono">{call.report}</pre>
           <button type="button" onClick={call.clearReport} className="mt-3 font-semibold text-accent">

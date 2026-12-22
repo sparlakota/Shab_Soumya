@@ -21,7 +21,7 @@ const CONNECT_LIMIT = 25_000;
 export type CallPhase = "idle" | "outgoing" | "incoming" | "connecting" | "active";
 
 type Signal = {
-  type: "ring" | "accept" | "decline" | "busy" | "offer" | "answer" | "ice" | "camera" | "hangup";
+  type: "ring" | "accept" | "decline" | "busy" | "offer" | "answer" | "ice" | "camera" | "hangup" | "report";
   callId: string;
   user: string;
   tab: string;
@@ -30,6 +30,7 @@ type Signal = {
   on?: boolean;
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
+  text?: string;
 };
 
 type Call = {
@@ -42,6 +43,7 @@ type Call = {
   steps: string[];
   mine: string[];
   theirs: string[];
+  checks: string;
 };
 
 /** What kind of network route a candidate is. Never includes the address. */
@@ -58,10 +60,12 @@ function summarise(kinds: string[]) {
 
 function describe(call: Call) {
   return [
+    `Browser: ${browserName()}`,
     `Steps: ${call.steps.join(" > ") || "none"}`,
     `Routes from this laptop: ${summarise(call.mine)}`,
     `Routes from the other laptop: ${summarise(call.theirs)}`,
     `Connection: ${call.pc?.iceConnectionState ?? "not started"} / ${call.pc?.signalingState ?? "-"}`,
+    `Tests: ${call.checks}`,
   ].join("\n");
 }
 
@@ -74,7 +78,30 @@ const newCall = (id: string, video: boolean, peerTab: string | null): Call => ({
   steps: [],
   mine: [],
   theirs: [],
+  checks: "none run",
 });
+
+function browserName() {
+  const found = /(Edg|OPR|SamsungBrowser|Firefox|Chrome|Version)\/(\d+)/.exec(navigator.userAgent);
+  const names: Record<string, string> = { Edg: "Edge", OPR: "Opera", Version: "Safari" };
+  return found ? `${names[found[1]] ?? found[1]} ${found[2]}` : "unknown";
+}
+
+/** Adds up the connection tests the browser has run between the two laptops. */
+async function countChecks(call: Call) {
+  const stats = await call.pc?.getStats();
+  if (!stats) return;
+  let sent = 0;
+  let replies = 0;
+  let received = 0;
+  stats.forEach((entry) => {
+    if (entry.type !== "candidate-pair") return;
+    sent += entry.requestsSent ?? 0;
+    replies += entry.responsesReceived ?? 0;
+    received += entry.requestsReceived ?? 0;
+  });
+  call.checks = `${sent} sent, ${replies} replied, ${received} received`;
+}
 
 /** The channel name is built from values only the two signed-in accounts can
  * read, so someone holding just the public API key cannot join and listen. */
@@ -160,8 +187,13 @@ export function useCall(profile: Profile, partner: Profile) {
     (message?: string, tellPeer = true) => {
       const current = call.current;
       if (!current) return;
-      if (phaseRef.current === "connecting") setReport(describe(current));
+      const failed = phaseRef.current === "connecting" ? describe(current) : null;
       if (tellPeer) send({ type: "hangup", callId: current.id, to: current.peerTab ?? undefined });
+      if (failed) {
+        setReport(failed);
+        // Swap reports, so one screenshot shows both laptops.
+        send({ type: "report", callId: current.id, to: current.peerTab ?? undefined, text: failed });
+      }
       reset();
       if (message) push(message, "info");
     },
@@ -197,6 +229,10 @@ export function useCall(profile: Profile, partner: Profile) {
     const pc = new RTCPeerConnection({ iceServers: [...DIRECT_SERVERS, ...relay.current.servers] });
     const remote = new MediaStream();
     current.pc = pc;
+    const sampler = window.setInterval(() => {
+      if (pc.signalingState === "closed" || pc.connectionState === "connected") return window.clearInterval(sampler);
+      countChecks(current).catch(() => {});
+    }, 1000);
     pc.ontrack = (e) => {
       remote.addTrack(e.track);
       setRemoteStream(new MediaStream(remote.getTracks()));
@@ -313,6 +349,10 @@ export function useCall(profile: Profile, partner: Profile) {
       return;
     }
     if (signal.type === "ring") return ringing(signal);
+    // Arrives after the call has ended.
+    if (signal.type === "report") {
+      return setReport((mine) => `${mine ?? "No report here."}\n\nOther laptop\n${signal.text}`);
+    }
     if (!current || current.id !== signal.callId) return;
 
     if (signal.type === "decline") end(`${partner.display_name} declined.`, false);
