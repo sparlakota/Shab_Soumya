@@ -4,12 +4,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, X, Sparkles } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { logActivity } from "@/lib/activity";
+import { TRUTH_IDEAS } from "@/lib/content/prompts";
 import { GameShell } from "@/components/play/game-shell";
+import { Chips, Versus, parseMeta, shuffled } from "@/components/play/kit";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Game, GameSession, Profile, TtalStatement, TtalGuess } from "@/lib/database.types";
+
+// A match is a run of rounds; the running score travels on each session.
+type Match = { target: number; scores: Record<string, number> };
+const TARGETS = [5, 8, 12] as const;
 
 export function TwoTruths({ game, profile, partner }: { game: Game; profile: Profile; partner: Profile }) {
   const supabase = createClient();
@@ -17,6 +23,10 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
   const [statements, setStatements] = useState<TtalStatement[]>([]);
   const [guess, setGuess] = useState<TtalGuess | null>(null);
   const [lastCreator, setLastCreator] = useState<string | null>(null);
+  const [lastMatch, setLastMatch] = useState<Match | null>(null);
+  const [target, setTarget] = useState<(typeof TARGETS)[number]>(8);
+  const [ideas, setIdeas] = useState(() => TRUTH_IDEAS.slice(0, 3));
+  const [allIn, setAllIn] = useState(false);
   const [loading, setLoading] = useState(true);
   const [drafts, setDrafts] = useState(["", "", ""]);
   const [lieIndex, setLieIndex] = useState(0);
@@ -61,6 +71,7 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
         .limit(1)
         .maybeSingle();
       setLastCreator(lastCompleted?.created_by ?? null);
+      setLastMatch(parseMeta<Match>(lastCompleted?.category));
     }
     setLoading(false);
   }, [supabase, game.id]);
@@ -105,7 +116,7 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
     try {
       const { data: newSession } = await supabase
         .from("game_sessions")
-        .insert({ game_id: game.id, status: "active", created_by: profile.id })
+        .insert({ game_id: game.id, status: "active", created_by: profile.id, category: JSON.stringify(ongoing ?? { v: 2, target, scores: { [profile.id]: 0, [partner.id]: 0 } }) })
         .select()
         .single();
       if (!newSession) return;
@@ -126,6 +137,7 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
       setDrafts(["", "", ""]);
       setLieIndex(0);
       load();
+      setIdeas(shuffled(TRUTH_IDEAS).slice(0, 3));
     } finally {
       setSubmitting(false);
     }
@@ -141,20 +153,39 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
       guessed_statement_id: statementId,
       is_correct: statement.is_lie,
     });
+    // "All in" is worth two points to whoever wins the round.
+    const match = parseMeta<Match>(session.category);
+    const winner = statement.is_lie ? profile.id : session.created_by;
+    const scores = { ...(match?.scores ?? {}) };
+    scores[winner] = (scores[winner] ?? 0) + (allIn ? 2 : 1);
+    const over = !!match && scores[winner] >= match.target;
     await supabase.from("game_results").upsert(
       {
         session_id: session.id,
         is_match: statement.is_lie,
-        winner_id: statement.is_lie ? profile.id : session.created_by,
+        winner_id: winner,
+        summary: { allIn, over },
       },
       { onConflict: "session_id" }
     );
     await supabase
       .from("game_sessions")
-      .update({ status: "completed", completed_at: new Date().toISOString() })
+      .update({ status: "completed", completed_at: new Date().toISOString(), category: match ? JSON.stringify({ ...match, scores }) : null })
       .eq("id", session.id);
+    setAllIn(false);
     load();
   }
+
+  const finished = (m: Match | null) => !!m && Math.max(...Object.values(m.scores)) >= m.target;
+  const ongoing = lastMatch && !finished(lastMatch) ? lastMatch : null;
+  const scoreboard = (m: Match | null) =>
+    m && (
+      <Versus
+        a={{ name: profile.display_name, score: m.scores[profile.id] ?? 0 }}
+        b={{ name: partner.display_name, score: m.scores[partner.id] ?? 0 }}
+        note={`first to ${m.target}`}
+      />
+    );
 
   if (loading) {
     return (
@@ -170,7 +201,8 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
     if (!myTurn) {
       return (
         <GameShell game={game}>
-          <Card className="flex flex-col items-center gap-3 p-8 text-center">
+          <div className="mb-4">{scoreboard(ongoing)}</div>
+          <Card className="flex flex-col items-center gap-3 rounded-2xl p-8 text-center">
             <p className="font-serif-display text-lg">It&apos;s {partner.display_name}&apos;s turn to write the statements.</p>
             <p className="text-sm text-muted-foreground">Check back once they&apos;ve started a round.</p>
           </Card>
@@ -179,7 +211,14 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
     }
     return (
       <GameShell game={game}>
-        <Card className="p-6">
+        <div className="mb-4">{scoreboard(ongoing)}</div>
+        <Card className="rounded-2xl p-6">
+          {!ongoing && (
+            <div className="mb-5">
+              <p className="label-eyebrow mb-3">New match, first to</p>
+              <Chips options={TARGETS} value={target} onChange={setTarget} label={(n) => `${n} points`} />
+            </div>
+          )}
           <p className="mb-1 font-serif-display text-lg">Your turn</p>
           <p className="mb-5 text-sm text-muted-foreground">
             Write three statements. Mark which one is the lie — {partner.display_name} will try to catch it.
@@ -209,6 +248,13 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
             ))}
           </div>
           <p className="mt-3 text-xs text-muted-foreground">Tap a number to mark that statement as the lie.</p>
+          <div className="mt-4 rounded-xl bg-accent/5 p-3 text-xs text-muted-foreground">
+            <p className="mb-1 font-medium text-accent">Stuck? Try one about:</p>
+            <p>{ideas.join(" · ")}</p>
+            <button type="button" onClick={() => setIdeas(shuffled(TRUTH_IDEAS).slice(0, 3))} className="mt-1 font-medium text-accent">
+              More ideas
+            </button>
+          </div>
           <Button className="mt-5 w-full" size="lg" onClick={submitRound} disabled={submitting || drafts.some((d) => !d.trim())}>
             {submitting ? "Starting…" : "Submit"}
           </Button>
@@ -239,7 +285,12 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
     }
     return (
       <GameShell game={game}>
-        <p className="mb-4 text-center text-sm text-muted-foreground">Which one is the lie?</p>
+        <div className="mb-4">{scoreboard(parseMeta<Match>(session.category))}</div>
+        <p className="mb-3 text-center text-sm text-muted-foreground">Which one is the lie?</p>
+        <label className="mb-4 flex items-center justify-center gap-2 text-sm">
+          <input type="checkbox" checked={allIn} onChange={(e) => setAllIn(e.target.checked)} className="accent-[var(--accent)]" />
+          All in: 2 points if you&apos;re right, 2 to {partner.display_name} if you&apos;re wrong
+        </label>
         <div className="space-y-3">
           {statements.map((s) => (
             <button
@@ -259,6 +310,15 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
   return (
     <GameShell game={game}>
       <div className="animate-fade-slide-up space-y-3">
+        {scoreboard(parseMeta<Match>(session.category))}
+        {finished(parseMeta<Match>(session.category)) && (
+          <p className="text-center font-serif-display text-2xl text-accent">
+            {(parseMeta<Match>(session.category)!.scores[profile.id] ?? 0) > (parseMeta<Match>(session.category)!.scores[partner.id] ?? 0)
+              ? profile.display_name
+              : partner.display_name}{" "}
+            wins the match! 🏆
+          </p>
+        )}
         {statements.map((s) => {
           const wasGuessed = guess.guessed_statement_id === s.id;
           return (
@@ -293,7 +353,7 @@ export function TwoTruths({ game, profile, partner }: { game: Game; profile: Pro
             load();
           }}
         >
-          Continue
+          {finished(parseMeta<Match>(session.category)) ? "New match" : "Next round"}
         </Button>
       </div>
     </GameShell>

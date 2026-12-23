@@ -9,7 +9,11 @@ export interface DrawingCanvasHandle {
   isEmpty: () => boolean;
 }
 
-const COLORS = ["#242321", "#8F4A55", "#B89A83", "#5F7A5C", "#3B5A8A", "#B08830"];
+const PAPER = "#FBF9F5";
+const COLORS = ["#242321", "#7a1f2e", "#e5484d", "#f28ab2", "#f59e0b", "#facc15", "#3f8f4f", "#2563eb", "#7c3aed", "#8d5a3b"];
+const SIZES = [3, 7, 14];
+
+type Stroke = { color: string; size: number; points: { x: number; y: number }[] };
 
 export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolean }>(function DrawingCanvas(
   { disabled },
@@ -17,7 +21,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolea
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawing = useRef(false);
-  const strokes = useRef<{ x: number; y: number }[][]>([]);
+  const strokes = useRef<Stroke[]>([]);
+  const [size, setSize] = useState(SIZES[0]);
   const currentStroke = useRef<{ x: number; y: number }[]>([]);
   const [color, setColor] = useState(COLORS[0]);
   const [hasContent, setHasContent] = useState(false);
@@ -38,7 +43,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolea
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
-    ctx.fillStyle = "#FBF9F5";
+    ctx.fillStyle = PAPER;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
 
@@ -64,7 +69,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolea
     const prev = currentStroke.current[currentStroke.current.length - 1];
     currentStroke.current.push(point);
     ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = size;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
@@ -75,7 +80,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolea
   }
 
   function handlePointerUp() {
-    if (currentStroke.current.length > 1) strokes.current.push(currentStroke.current);
+    if (currentStroke.current.length > 1) strokes.current.push({ color, size, points: currentStroke.current });
     drawing.current = false;
     currentStroke.current = [];
   }
@@ -94,20 +99,18 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolea
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
-    const dpr = window.devicePixelRatio || 1;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     fillBackground();
     for (const stroke of strokes.current) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = stroke.size;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
       ctx.beginPath();
-      stroke.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      stroke.points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
     }
     setHasContent(strokes.current.length > 0);
-    void dpr;
   }
 
   useImperativeHandle(ref, () => ({
@@ -128,8 +131,8 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolea
         onPointerLeave={handlePointerUp}
         className="h-72 w-full touch-none rounded-2xl border border-border bg-[#FBF9F5] sm:h-96"
       />
-      <div className="mt-3 flex items-center justify-between">
-        <div className="flex gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           {COLORS.map((c) => (
             <button
               key={c}
@@ -138,6 +141,24 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, { disabled?: boolea
               style={{ backgroundColor: c }}
               aria-label={`Color ${c}`}
             />
+          ))}
+          <button
+            type="button"
+            onClick={() => setColor(PAPER)}
+            className={`rounded-full border px-3 py-1 text-xs font-medium ${color === PAPER ? "border-accent bg-accent/10" : "border-border"}`}
+          >
+            Eraser
+          </button>
+          {SIZES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setSize(s)}
+              aria-label={`Brush size ${s}`}
+              className={`flex h-7 w-7 items-center justify-center rounded-full border ${size === s ? "border-accent" : "border-transparent"}`}
+            >
+              <span className="rounded-full bg-foreground" style={{ width: s + 2, height: s + 2 }} />
+            </button>
           ))}
         </div>
         <div className="flex gap-2">

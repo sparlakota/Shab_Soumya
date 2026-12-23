@@ -1,206 +1,229 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { formatDistanceToNow } from "date-fns";
-import { Shuffle, Plus, Users } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { Heart, Plus, RefreshCw, Trophy } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useSharedMatch } from "@/hooks/use-shared-match";
 import { logActivity } from "@/lib/activity";
+import { CARDS } from "@/lib/content/prompts";
 import { GameShell } from "@/components/play/game-shell";
+import { Chips, Progress, Versus, shuffled } from "@/components/play/kit";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Dialog } from "@/components/ui/dialog";
-import { EmptyState } from "@/components/ui/empty-state";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/components/ui/toast";
-import type { CardDraw, CardItem, Game, GameSession, Profile } from "@/lib/database.types";
+import type { CardItem, Game, Profile } from "@/lib/database.types";
 
-const CATEGORIES = ["funny", "deep", "romantic", "flirty", "intimate", "random", "challenge", "wild"];
+type DeckCard = { c: string; p: string };
+type State = {
+  deck: DeckCard[];
+  spare: DeckCard[];
+  i: number;
+  starter: string;
+  hearts: Record<string, number>;
+  swaps: Record<string, number>;
+};
+
+const CATEGORIES = Object.keys(CARDS);
+// The journey deck warms up first and gets closer as it goes.
+const STAGES = [
+  ["funny", "random", "challenge"],
+  ["deep", "romantic"],
+  ["flirty", "intimate", "wild"],
+];
+const DECKS = ["journey", ...CATEGORIES];
+const LENGTHS = [12, 24, 36] as const;
+// Every fifth card is for both of you.
+const isBoth = (i: number) => i % 5 === 4;
 
 export function CardGame({ game, profile, partner }: { game: Game; profile: Profile; partner: Profile }) {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const { push } = useToast();
-  const [cards, setCards] = useState<CardItem[]>([]);
-  const [session, setSession] = useState<GameSession | null>(null);
-  const [history, setHistory] = useState<(CardDraw & { card: CardItem | null })[]>([]);
-  const [category, setCategory] = useState<string>("all");
+  const { loading, busy, match, start, save, close, abandon } = useSharedMatch<State>(game.id, profile);
+  const [custom, setCustom] = useState<CardItem[]>([]);
+  const [deckName, setDeckName] = useState("journey");
+  const [length, setLength] = useState<(typeof LENGTHS)[number]>(24);
   const [addOpen, setAddOpen] = useState(false);
   const [newCategory, setNewCategory] = useState(CATEGORIES[0]);
   const [newPrompt, setNewPrompt] = useState("");
-  const [loading, setLoading] = useState(true);
-
-  const loadSession = useCallback(async () => {
-    const { data } = await supabase
-      .from("game_sessions")
-      .select("*")
-      .eq("game_id", game.id)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    setSession(data && data.status === "active" ? data : null);
-  }, [supabase, game.id]);
-
-  async function loadHistory() {
-    const { data } = await supabase
-      .from("card_draws")
-      .select("*, card:cards(*)")
-      .order("completed_at", { ascending: false })
-      .limit(10);
-    setHistory((data as unknown as (CardDraw & { card: CardItem | null })[]) ?? []);
-  }
+  const name = (id: string) => (id === profile.id ? profile.display_name : partner.display_name);
 
   useEffect(() => {
     supabase
       .from("cards")
       .select("*")
-      .then(({ data }) => {
-        setCards(data ?? []);
-        setLoading(false);
-      });
-    loadSession();
-    loadHistory();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+      .then(({ data }) => setCustom(data ?? []));
+  }, [supabase]);
 
-  useEffect(() => {
-    const channel = supabase
-      .channel(`card-game-${game.id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_sessions", filter: `game_id=eq.${game.id}` }, loadSession)
-      .subscribe();
-    // Realtime UPDATE events (marking a card "done") are unreliable in practice —
-    // poll as a safety net so the shared card never gets stuck for the other
-    // player. INSERTs (drawing) push instantly through the subscription above.
-    const poll = setInterval(loadSession, 4000);
-    return () => {
-      supabase.removeChannel(channel);
-      clearInterval(poll);
-    };
-  }, [supabase, game.id, loadSession]);
+  function cardsOf(category: string): DeckCard[] {
+    const prompts = new Set([...(CARDS[category] ?? []), ...custom.filter((c) => c.category === category).map((c) => c.prompt)]);
+    return [...prompts].map((p) => ({ c: category, p }));
+  }
 
-  const drawn = session ? cards.find((c) => c.id === session.custom_question) ?? null : null;
-
-  async function draw() {
-    const pool = category === "all" ? cards : cards.filter((c) => c.category === category);
-    if (pool.length === 0) return;
-    const picked = pool[Math.floor(Math.random() * pool.length)];
-    const { data: newSession, error } = await supabase
-      .from("game_sessions")
-      .insert({ game_id: game.id, status: "active", category: picked.category, custom_question: picked.id, created_by: profile.id })
-      .select()
-      .single();
-    if (error || !newSession) return;
-    setSession(newSession);
+  async function begin() {
+    const groups = deckName === "journey" ? STAGES : [[deckName]];
+    const perGroup = Math.ceil(length / groups.length);
+    const pools = groups.map((g) => shuffled(g.flatMap(cardsOf)));
+    const deck = pools.flatMap((pool) => pool.slice(0, perGroup)).slice(0, length);
+    const spare = pools.flatMap((pool) => pool.slice(perGroup, perGroup + 3));
+    await start({ deck, spare, i: 0, starter: profile.id, hearts: { [profile.id]: 0, [partner.id]: 0 }, swaps: { [profile.id]: 3, [partner.id]: 3 } }, deckName);
     await logActivity(supabase, {
       actionType: "game_started",
-      description: `${profile.display_name} drew a card for both of you.`,
+      description: `${profile.display_name} dealt a ${deck.length}-card deck.`,
       targetType: "game_session",
     });
   }
 
-  async function markDrawn() {
-    if (!session || !drawn) return;
-    await supabase.from("card_draws").insert({ card_id: drawn.id, drawn_by: profile.id });
-    await supabase.from("game_sessions").update({ status: "completed", completed_at: new Date().toISOString() }).eq("id", session.id);
-    push("Card saved.", "success");
-    setSession(null);
-    loadHistory();
-  }
-
-  async function addCustomCard() {
+  async function addCard() {
     if (!newPrompt.trim()) return;
-    await supabase.from("cards").insert({ category: newCategory, prompt: newPrompt.trim(), is_custom: true, created_by: profile.id });
-    const { data } = await supabase.from("cards").select("*");
-    setCards(data ?? []);
+    const { data, error } = await supabase
+      .from("cards")
+      .insert({ category: newCategory, prompt: newPrompt.trim(), is_custom: true, created_by: profile.id })
+      .select()
+      .single();
+    if (error || !data) return push("Couldn't add that. Try again.", "error");
+    setCustom([...custom, data]);
     setNewPrompt("");
     setAddOpen(false);
     push("Custom card added to the deck.", "success");
   }
 
+  let body: React.ReactNode;
+  if (loading) body = <Skeleton className="h-56 w-full" />;
+  else if (!match) {
+    body = (
+      <Card className="space-y-5 rounded-2xl p-6">
+        <p className="text-sm text-muted-foreground">
+          Take turns answering. The listener gives 1 to 3 hearts for the answer, and every fifth card is for you both.
+        </p>
+        <div>
+          <p className="label-eyebrow mb-3">Deck</p>
+          <Chips options={DECKS} value={deckName} onChange={setDeckName} label={(d) => (d === "journey" ? "The journey (warm → close)" : d)} />
+        </div>
+        <div>
+          <p className="label-eyebrow mb-3">Cards</p>
+          <Chips options={LENGTHS} value={length} onChange={setLength} />
+        </div>
+        <Button className="w-full" size="lg" disabled={busy} onClick={begin}>
+          Deal the cards
+        </Button>
+      </Card>
+    );
+  } else {
+    const state = match.state;
+    const scoreboard = (
+      <Versus
+        a={{ name: profile.display_name, score: state.hearts[profile.id] }}
+        b={{ name: partner.display_name, score: state.hearts[partner.id] }}
+        note="hearts"
+      />
+    );
+
+    if (match.status === "completed") {
+      const [a, b] = [state.hearts[profile.id], state.hearts[partner.id]];
+      body = (
+        <div className="space-y-4">
+          {scoreboard}
+          <Card className="flex flex-col items-center gap-3 rounded-3xl p-8 text-center">
+            <Trophy className="h-8 w-8 text-accent" />
+            <p className="font-serif-display text-2xl">{a === b ? "A perfect tie." : `${name(a > b ? profile.id : partner.id)} won the most hearts!`}</p>
+            <p className="text-sm text-muted-foreground">{state.deck.length} cards, all played.</p>
+            <Button onClick={close}>New deck</Button>
+          </Card>
+        </div>
+      );
+    } else {
+      const card = state.deck[state.i];
+      const both = isBoth(state.i);
+      const answerer = state.i % 2 === 0 ? state.starter : state.starter === profile.id ? partner.id : profile.id;
+      const iAnswer = answerer === profile.id;
+
+      const advance = (hearts: number) => {
+        const totals = { ...state.hearts };
+        if (both) {
+          totals[profile.id] += 1;
+          totals[partner.id] += 1;
+        } else totals[answerer] += hearts;
+        const last = state.i + 1 >= state.deck.length;
+        const [a, b] = [totals[profile.id], totals[partner.id]];
+        save(
+          { ...state, hearts: totals, i: last ? state.i : state.i + 1 },
+          last ? { winnerId: a === b ? null : a > b ? profile.id : partner.id, summary: { hearts: totals } } : undefined
+        );
+      };
+
+      const swap = () => {
+        const [next, ...spare] = state.spare;
+        save({
+          ...state,
+          deck: state.deck.map((d, i) => (i === state.i ? next : d)),
+          spare,
+          swaps: { ...state.swaps, [profile.id]: state.swaps[profile.id] - 1 },
+        });
+      };
+
+      body = (
+        <div className="space-y-4">
+          {scoreboard}
+          <Progress done={state.i} total={state.deck.length} />
+          <p className="text-center text-xs text-muted-foreground">
+            Card {state.i + 1} of {state.deck.length}
+          </p>
+          <motion.div key={card.p} initial={{ opacity: 0, rotateY: 90 }} animate={{ opacity: 1, rotateY: 0 }} transition={{ duration: 0.35 }}>
+            <Card className="flex min-h-64 flex-col items-center justify-center gap-4 rounded-3xl border-accent-soft bg-gradient-to-b from-accent/10 to-card p-8 text-center">
+              <span className="rounded-full bg-accent/10 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-accent">
+                {card.c} · {both ? "you both answer" : iAnswer ? "you answer" : `${name(answerer)} answers`}
+              </span>
+              <p className="font-serif-display text-2xl leading-snug">{card.p}</p>
+            </Card>
+          </motion.div>
+          {iAnswer ? (
+            <>
+              {state.swaps[profile.id] > 0 && state.spare.length > 0 && !both && (
+                <Button variant="outline" className="w-full" disabled={busy} onClick={swap}>
+                  <RefreshCw className="h-4 w-4" /> Swap this card ({state.swaps[profile.id]} left)
+                </Button>
+              )}
+              <p className="text-center text-xs text-muted-foreground">
+                {partner.display_name} moves the game on {both ? "when you've both answered" : "after your answer"}.
+              </p>
+            </>
+          ) : both ? (
+            <Button className="w-full" size="lg" disabled={busy} onClick={() => advance(1)}>
+              We both answered · next card
+            </Button>
+          ) : (
+            <div>
+              <p className="mb-2 text-center text-xs text-muted-foreground">How good was {name(answerer)}&apos;s answer?</p>
+              <div className="grid grid-cols-3 gap-2">
+                {[1, 2, 3].map((n) => (
+                  <Button key={n} variant={n === 3 ? "primary" : "outline"} disabled={busy} onClick={() => advance(n)}>
+                    {Array.from({ length: n }, (_, i) => (
+                      <Heart key={i} className="h-4 w-4 fill-current" />
+                    ))}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+          <button onClick={abandon} className="block w-full text-center text-xs font-medium text-muted-foreground">
+            End this game
+          </button>
+        </div>
+      );
+    }
+  }
+
   return (
     <GameShell game={game}>
-      <div className="mb-5 flex flex-wrap items-center gap-2">
-        <button
-          onClick={() => setCategory("all")}
-          className={`rounded-full border px-3.5 py-1.5 text-xs font-medium capitalize transition-colors ${
-            category === "all" ? "border-accent bg-accent/10 text-accent" : "border-border text-muted-foreground hover:border-accent-soft"
-          }`}
-        >
-          All
-        </button>
-        {CATEGORIES.map((c) => (
-          <button
-            key={c}
-            onClick={() => setCategory(c)}
-            className={`rounded-full border px-3.5 py-1.5 text-xs font-medium capitalize transition-colors ${
-              category === c ? "border-accent bg-accent/10 text-accent" : "border-border text-muted-foreground hover:border-accent-soft"
-            }`}
-          >
-            {c}
-          </button>
-        ))}
-        <button
-          onClick={() => setAddOpen(true)}
-          className="ml-auto flex items-center gap-1 rounded-full border border-dashed border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:border-accent-soft"
-        >
-          <Plus className="h-3 w-3" /> Add card
-        </button>
-      </div>
-
-      <AnimatePresence mode="wait">
-        {drawn ? (
-          <motion.div
-            key={drawn.id}
-            initial={{ opacity: 0, rotateY: 90 }}
-            animate={{ opacity: 1, rotateY: 0 }}
-            exit={{ opacity: 0, rotateY: -90 }}
-            transition={{ duration: 0.35 }}
-          >
-            <Card className="flex min-h-56 flex-col items-center justify-center gap-4 border-accent-soft bg-gradient-to-b from-accent/5 to-card p-8 text-center">
-              <span className="flex items-center gap-1.5 rounded-full bg-accent/10 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-accent">
-                <Users className="h-3 w-3" /> {drawn.category} · both of you are seeing this
-              </span>
-              <p className="font-serif-display text-2xl leading-snug">{drawn.prompt}</p>
-            </Card>
-            <div className="mt-4 flex gap-3">
-              <Button variant="outline" className="flex-1" onClick={draw}>
-                <Shuffle className="h-4 w-4" /> Draw another
-              </Button>
-              <Button className="flex-1" onClick={markDrawn}>
-                Done
-              </Button>
-            </div>
-          </motion.div>
-        ) : (
-          <Card className="flex min-h-56 flex-col items-center justify-center gap-4 p-8 text-center">
-            <p className="text-sm text-muted-foreground">
-              {loading ? "Loading the deck…" : "Draw a card — you'll both see the same one."}
-            </p>
-            <Button size="lg" onClick={draw} disabled={loading}>
-              <Shuffle className="h-4 w-4" /> Draw a card
-            </Button>
-          </Card>
-        )}
-      </AnimatePresence>
-
-      <div className="mt-8">
-        <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Recently drawn</p>
-        {history.length === 0 ? (
-          <EmptyState title="No cards played yet." description="Draw your first one above." />
-        ) : (
-          <Card className="divide-y divide-border">
-            {history.map((h) => (
-              <div key={h.id} className="flex items-start justify-between gap-4 px-5 py-3.5">
-                <p className="text-sm text-foreground/90">{h.card?.prompt}</p>
-                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                  {formatDistanceToNow(new Date(h.completed_at), { addSuffix: true })}
-                </span>
-              </div>
-            ))}
-          </Card>
-        )}
-      </div>
-
+      {body}
+      <button onClick={() => setAddOpen(true)} className="mt-6 flex items-center gap-1 text-xs font-medium text-accent hover:underline">
+        <Plus className="h-3 w-3" /> Add your own card
+      </button>
       <Dialog open={addOpen} onClose={() => setAddOpen(false)}>
         <p className="mb-4 font-serif-display text-lg">Add a custom card</p>
         <div className="space-y-4">
@@ -218,7 +241,7 @@ export function CardGame({ game, profile, partner }: { game: Game; profile: Prof
             <Label>Prompt</Label>
             <Input value={newPrompt} onChange={(e) => setNewPrompt(e.target.value)} placeholder="What's something..." />
           </div>
-          <Button className="w-full" onClick={addCustomCard} disabled={!newPrompt.trim()}>
+          <Button className="w-full" onClick={addCard} disabled={!newPrompt.trim()}>
             Add to deck
           </Button>
         </div>

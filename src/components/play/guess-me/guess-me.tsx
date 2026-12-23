@@ -1,25 +1,29 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import { Check, Trophy, Sparkles } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { logActivity } from "@/lib/activity";
+import { GUESS_CATEGORIES, guessQuestions } from "@/lib/content/guess-me";
 import { GameShell } from "@/components/play/game-shell";
+import { Chips } from "@/components/play/kit";
+import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Game, GameQuestion, GameSession, GuessMeEntry, Profile } from "@/lib/database.types";
 
-const CATEGORIES = [
-  { value: "travel", label: "Travel" },
-  { value: "relationship", label: "Relationship" },
-  { value: "intimacy", label: "Intimacy" },
-  { value: "deep", label: "Deep & Philosophy" },
-  { value: "food", label: "Food" },
-];
-
-const ROUND_SIZE = 10;
+const CATEGORIES = [{ value: "mixed", label: "Mixed bag" }, ...GUESS_CATEGORIES];
+const LENGTHS = [10, 20, 30] as const;
+// Mark a guess as sure to double it: +2 if right, -1 if wrong, 3 per round.
+const SURE = "★";
+const SURE_LIMIT = 3;
+const pickOf = (choice: string) => choice.replace(SURE, "");
+const pointsFor = (guess: string, truth: string) => {
+  const right = pickOf(guess) === truth;
+  return guess.startsWith(SURE) ? (right ? 2 : -1) : right ? 1 : 0;
+};
 
 function shuffled<T>(arr: T[]): T[] {
   const a = [...arr];
@@ -38,6 +42,8 @@ export function GuessMe({ game, profile, partner }: { game: Game; profile: Profi
   const [roundQuestions, setRoundQuestions] = useState<GameQuestion[]>([]);
   const [entries, setEntries] = useState<GuessMeEntry[]>([]);
   const [starting, setStarting] = useState(false);
+  const [length, setLength] = useState<(typeof LENGTHS)[number]>(20);
+  const { push } = useToast();
   // A completed round stays visible (for the reveal) through any late realtime
   // events that arrive after status flips to "completed" — otherwise the next
   // refetch stops matching status=active and the reveal gets yanked back to
@@ -110,17 +116,30 @@ export function GuessMe({ game, profile, partner }: { game: Game; profile: Profi
     };
   }, [sessionId, supabase, load]);
 
-  const categoriesWithCounts = CATEGORIES.map((c) => ({
-    ...c,
-    count: allQuestions.filter((q) => q.category === c.value).length,
-  }));
+  // Built-in questions plus any saved in the database (custom ones included).
+  function poolFor(cat: string) {
+    const names = cat === "mixed" ? GUESS_CATEGORIES.map((c) => c.value) : [cat];
+    return names.flatMap((name) => {
+      const saved = allQuestions.filter((q) => q.category === name && q.options?.length);
+      const builtIn = guessQuestions(name).filter((b) => !saved.some((q) => q.prompt === b.prompt));
+      return [...saved, ...builtIn.map((b) => ({ ...b, category: name }))];
+    });
+  }
 
   async function startCategory(cat: string) {
-    const pool = allQuestions.filter((q) => q.category === cat);
-    if (pool.length === 0) return;
     setStarting(true);
     try {
-      const picked = shuffled(pool).slice(0, ROUND_SIZE);
+      const chosen = shuffled(poolFor(cat)).slice(0, length);
+      // Built-in questions are saved the first time they're played.
+      const fresh = chosen.flatMap((q) => ("id" in q ? [] : [{ game_id: game.id, category: q.category, prompt: q.prompt, options: q.options, is_custom: false }]));
+      let added: GameQuestion[] = [];
+      if (fresh.length) {
+        const { data, error } = await supabase.from("game_questions").insert(fresh).select();
+        if (error || !data) throw error;
+        added = data;
+        setAllQuestions((all) => [...all, ...data]);
+      }
+      const picked = chosen.map((q) => ("id" in q ? q : added.find((a) => a.prompt === q.prompt)!));
       const { data: newSession, error } = await supabase
         .from("game_sessions")
         .insert({
@@ -141,6 +160,8 @@ export function GuessMe({ game, profile, partner }: { game: Game; profile: Profi
         description: `${profile.display_name} started a round of Guess Me.`,
         targetType: "game_session",
       });
+    } catch {
+      push("Couldn't start the round. Try again.", "error");
     } finally {
       setStarting(false);
     }
@@ -174,18 +195,22 @@ export function GuessMe({ game, profile, partner }: { game: Game; profile: Profi
         <Card className="p-6">
           <p className="mb-1 font-serif-display text-lg">Pick a category</p>
           <p className="mb-5 text-sm text-muted-foreground">
-            You&apos;ll each answer {ROUND_SIZE} questions about yourself, then try to guess what the other picked.
+            You&apos;ll each answer questions about yourself, then guess what the other picked. Feeling sure? Star a guess for double points
+            (−1 if wrong, {SURE_LIMIT} stars a round).
           </p>
+          <div className="mb-5">
+            <Chips options={LENGTHS} value={length} onChange={setLength} label={(n) => `${n} questions`} />
+          </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {categoriesWithCounts.map((c) => (
+            {CATEGORIES.map((c) => (
               <button
                 key={c.value}
                 onClick={() => startCategory(c.value)}
-                disabled={starting || c.count === 0}
+                disabled={starting}
                 className="rounded-2xl border border-border bg-card p-5 text-left transition-all hover:-translate-y-0.5 hover:border-accent hover:bg-accent/5 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <p className="font-serif-display text-xl">{c.label}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{c.count} questions</p>
+                <p className="mt-1 text-xs text-muted-foreground">{poolFor(c.value).length} questions</p>
               </button>
             ))}
           </div>
@@ -244,6 +269,7 @@ export function GuessMe({ game, profile, partner }: { game: Game; profile: Profi
           total={roundQuestions.length}
           badge={`Guess ${partner.display_name}'s answer`}
           question={q}
+          stars={SURE_LIMIT - myGuess.filter((e) => e.choice.startsWith(SURE)).length}
           onPick={(choice) => answer("guess", q.id, choice)}
         />
       </GameShell>
@@ -264,12 +290,12 @@ export function GuessMe({ game, profile, partner }: { game: Game; profile: Profi
     const partnerSelfA = partnerSelf.find((e) => e.question_id === q.id)?.choice ?? "";
     const myGuessA = myGuess.find((e) => e.question_id === q.id)?.choice ?? "";
     const partnerGuessA = partnerGuess.find((e) => e.question_id === q.id)?.choice ?? "";
-    const iGuessedRight = myGuessA === partnerSelfA;
-    const partnerGuessedRight = partnerGuessA === mySelfA;
+    const iGuessedRight = pickOf(myGuessA) === partnerSelfA;
+    const partnerGuessedRight = pickOf(partnerGuessA) === mySelfA;
     return { q, mySelfA, partnerSelfA, myGuessA, partnerGuessA, iGuessedRight, partnerGuessedRight };
   });
-  const myScore = rows.filter((r) => r.iGuessedRight).length;
-  const partnerScore = rows.filter((r) => r.partnerGuessedRight).length;
+  const myScore = rows.reduce((sum, r) => sum + pointsFor(r.myGuessA, r.partnerSelfA), 0);
+  const partnerScore = rows.reduce((sum, r) => sum + pointsFor(r.partnerGuessA, r.mySelfA), 0);
 
   return (
     <GuessMeReveal
@@ -292,6 +318,7 @@ function QuestionCard({
   badge,
   question,
   onPick,
+  stars,
 }: {
   categoryLabel: string;
   index: number;
@@ -299,7 +326,10 @@ function QuestionCard({
   badge: string;
   question: GameQuestion;
   onPick: (choice: string) => void;
+  stars?: number;
 }) {
+  const [sureFor, setSureFor] = useState<string | null>(null);
+  const sure = sureFor === question.id && !!stars;
   return (
     <Card className="p-6">
       <div className="mb-4 flex items-center justify-between text-xs">
@@ -308,12 +338,11 @@ function QuestionCard({
           {categoryLabel} · {index + 1} / {total}
         </span>
       </div>
-      <AnimatePresence mode="wait">
+        {/* No exit animation: the old question's buttons must vanish at once. */}
         <motion.div
           key={question.id + badge}
           initial={{ opacity: 0, x: 12 }}
           animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: -12 }}
           transition={{ duration: 0.2 }}
         >
           <p className="mb-5 text-center font-serif-display text-2xl leading-snug">{question.prompt}</p>
@@ -321,15 +350,24 @@ function QuestionCard({
             {(question.options ?? []).map((opt) => (
               <button
                 key={opt}
-                onClick={() => onPick(opt)}
+                onClick={() => onPick(sure ? SURE + opt : opt)}
                 className="rounded-xl border border-border bg-background p-4 text-center text-sm font-medium transition-all hover:-translate-y-0.5 hover:border-accent hover:bg-accent/5"
               >
                 {opt}
               </button>
             ))}
           </div>
+          {stars !== undefined && (
+            <button
+              type="button"
+              disabled={!stars}
+              onClick={() => setSureFor(sure ? null : question.id)}
+              className={`mt-4 w-full rounded-xl border p-2.5 text-xs font-medium disabled:opacity-40 ${sure ? "border-accent bg-accent text-accent-foreground" : "border-dashed border-accent-soft text-accent"}`}
+            >
+              {sure ? "★ Sure! Double points on this one" : `☆ I'm sure (${stars} left)`}
+            </button>
+          )}
         </motion.div>
-      </AnimatePresence>
     </Card>
   );
 }
@@ -407,7 +445,7 @@ function GuessMeReveal({
               <p className="font-serif-display text-3xl">{myScore}</p>
               <p className="text-xs uppercase tracking-wide text-muted-foreground">{profile.display_name}</p>
             </div>
-            <p className="text-muted-foreground">of {rows.length}</p>
+            <p className="text-muted-foreground">points</p>
             <div>
               <p className="font-serif-display text-3xl">{partnerScore}</p>
               <p className="text-xs uppercase tracking-wide text-muted-foreground">{partner.display_name}</p>

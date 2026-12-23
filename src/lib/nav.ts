@@ -8,6 +8,7 @@ import {
   HeartHandshake,
   MessageCircleHeart,
   ScrollText,
+  Music,
   type LucideIcon,
 } from "lucide-react";
 
@@ -29,4 +30,5 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/fights", label: "Our Fights", tagline: "Understand. Repair. Move forward.", icon: HeartHandshake, number: "06" },
   { href: "/little-things", label: "Little Things", tagline: "Notes for your heart.", icon: MessageCircleHeart, number: "07" },
   { href: "/rules", label: "Our Rules", tagline: "The way we choose us. Every day.", icon: ScrollText, number: "08" },
+  { href: "/music", label: "Music", tagline: "Madam B's Playlist, in sync.", icon: Music, number: "09" },
 ];

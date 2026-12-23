@@ -1,267 +1,268 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Users, Check } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, Heart, X } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { useSimultaneousRound } from "@/hooks/use-simultaneous-round";
+import { useSimultaneousRound, type Verdict } from "@/hooks/use-simultaneous-round";
 import { logActivity } from "@/lib/activity";
+import { TOT_CATEGORIES, totQuestions } from "@/lib/content/this-or-that";
 import { GameShell } from "@/components/play/game-shell";
+import { Chips, Progress, RevealCountdown, parseMeta, shuffled } from "@/components/play/kit";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Game, GameQuestion, Profile } from "@/lib/database.types";
+import { useToast } from "@/components/ui/toast";
+import type { Game, GameAnswer, GameSession, Profile } from "@/lib/database.types";
 
-const CATEGORIES = ["food", "travel", "personality", "lifestyle", "funny", "romantic", "intimate", "deep", "wild", "random"];
+type Meta = { qs: string[] };
+
+const LENGTHS = [10, 20, 30, 50] as const;
+const CHOICES = ["mixed", ...TOT_CATEGORIES] as const;
+
+const options = (question: string) => question.replace(/\?$/, "").split(/ or /);
+const picksOf = (answer?: GameAnswer) => (answer ? (JSON.parse(answer.answer) as number[]) : []);
+const matches = (a: number[], b: number[]) => a.filter((pick, i) => pick === b[i]).length;
+
+// A round counts as a match when you agree on at least seven in ten.
+function judge(a: GameAnswer, b: GameAnswer): Verdict {
+  const mine = picksOf(a);
+  const same = matches(mine, picksOf(b));
+  return { isMatch: same / mine.length >= 0.7, summary: { same, total: mine.length } };
+}
 
 export function ThisOrThat({ game, profile, partner }: { game: Game; profile: Profile; partner: Profile }) {
-  const round = useSimultaneousRound({ gameId: game.id, profile, partner });
-  const [questions, setQuestions] = useState<GameQuestion[]>([]);
-  const [category, setCategory] = useState<string | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
-  const [customMode, setCustomMode] = useState(false);
-  const [customText, setCustomText] = useState("");
-  const [starting, setStarting] = useState(false);
+  const round = useSimultaneousRound({ gameId: game.id, profile, partner, judge });
+  const meta = parseMeta<Meta>(round.session?.custom_question);
 
-  useEffect(() => {
-    const supabase = createClient();
-    supabase
-      .from("game_questions")
-      .select("*")
-      .eq("game_id", game.id)
-      .then(({ data }) => setQuestions(data ?? []));
-  }, [game.id]);
-
-  function pickRandom(cat: string | null) {
-    const pool = cat ? questions.filter((q) => q.category === cat) : questions;
-    if (pool.length === 0) return;
-    setPreview(pool[Math.floor(Math.random() * pool.length)].prompt);
+  if (round.loading) {
+    return (
+      <GameShell game={game}>
+        <Skeleton className="h-56 w-full" />
+      </GameShell>
+    );
   }
 
-  async function handleStart() {
-    const question = customMode ? customText.trim() : preview;
-    if (!question) return;
+  return (
+    <GameShell game={game}>
+      {!meta || !round.session ? (
+        <Setup round={round} profile={profile} />
+      ) : !round.myAnswer ? (
+        <Quiz key={round.session.id} session={round.session} questions={meta.qs} partner={partner} onSubmit={round.submitAnswer} onCancel={round.abandonRound} />
+      ) : !round.partnerAnswer ? (
+        <Card className="flex flex-col items-center gap-3 rounded-2xl p-10 text-center">
+          <Check className="h-8 w-8 text-success" strokeWidth={1.5} />
+          <p className="font-serif-display text-xl">All {meta.qs.length} answered.</p>
+          <p className="text-sm text-muted-foreground">
+            Waiting for {partner.display_name}. {partner.display_name} can answer any time and the results will be here.
+          </p>
+          <Button variant="outline" onClick={round.abandonRound}>
+            Cancel round
+          </Button>
+        </Card>
+      ) : round.phase === "revealing" ? (
+        <RevealCountdown value={round.revealCountdown} />
+      ) : (
+        <Results questions={meta.qs} mine={picksOf(round.myAnswer)} theirs={picksOf(round.partnerAnswer)} profile={profile} partner={partner} nextReady={round.nextReady} onNext={round.reset} />
+      )}
+    </GameShell>
+  );
+}
+
+function Setup({ round, profile }: { round: ReturnType<typeof useSimultaneousRound>; profile: Profile }) {
+  const { push } = useToast();
+  const [category, setCategory] = useState<(typeof CHOICES)[number]>("mixed");
+  const [length, setLength] = useState<(typeof LENGTHS)[number]>(20);
+  const [custom, setCustom] = useState("");
+  const [starting, setStarting] = useState(false);
+  const extra = custom.split("\n").map((q) => q.trim()).filter((q) => / or /i.test(q));
+  const pool = useMemo(() => (category === "mixed" ? TOT_CATEGORIES.flatMap(totQuestions) : totQuestions(category)), [category]);
+
+  async function start() {
     setStarting(true);
     try {
-      await round.createRound(question, customMode ? "custom" : category);
-      const supabase = createClient();
-      await logActivity(supabase, {
+      const qs = [...extra.map((q) => q.replace(/ or /i, " or ")), ...shuffled(pool)].slice(0, Math.max(length, extra.length));
+      await round.createRound(JSON.stringify({ v: 2, qs: shuffled(qs) }), category);
+      await logActivity(createClient(), {
         actionType: "game_started",
-        description: `${profile.display_name} started a round of This or That.`,
+        description: `${profile.display_name} started a ${qs.length}-question This or That.`,
         targetType: "game_session",
       });
+    } catch {
+      push("Couldn't start the round. Try again.", "error");
     } finally {
       setStarting(false);
     }
   }
 
-  if (round.loading) {
-    return (
-      <GameShell game={game}>
-        <Skeleton className="h-48 w-full" />
-      </GameShell>
-    );
-  }
-
-  if (round.phase === "idle") {
-    return (
-      <GameShell game={game}>
-        <Card className="p-6">
-          <p className="mb-4 text-sm font-medium text-muted-foreground">Pick a category</p>
-          <div className="mb-6 flex flex-wrap gap-2">
-            {CATEGORIES.map((c) => (
-              <button
-                key={c}
-                onClick={() => {
-                  setCategory(c);
-                  setCustomMode(false);
-                  pickRandom(c);
-                }}
-                className={`rounded-full border px-3.5 py-1.5 text-xs font-medium capitalize transition-colors ${
-                  category === c && !customMode
-                    ? "border-accent bg-accent/10 text-accent"
-                    : "border-border text-muted-foreground hover:border-accent-soft"
-                }`}
-              >
-                {c}
-              </button>
-            ))}
-            <button
-              onClick={() => setCustomMode(true)}
-              className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                customMode ? "border-accent bg-accent/10 text-accent" : "border-border text-muted-foreground hover:border-accent-soft"
-              }`}
-            >
-              Write my own
-            </button>
-          </div>
-
-          {customMode ? (
-            <div className="space-y-3">
-              <Input
-                placeholder="Beach or Mountains?"
-                value={customText}
-                onChange={(e) => setCustomText(e.target.value)}
-              />
-              <p className="text-xs text-muted-foreground">Format it as &ldquo;A or B?&rdquo; so it splits into two taps.</p>
-            </div>
-          ) : preview ? (
-            <div className="rounded-xl border border-border bg-background p-5 text-center">
-              <p className="font-serif-display text-xl">{preview}</p>
-              <button
-                onClick={() => pickRandom(category)}
-                className="mt-3 text-xs font-medium text-accent hover:underline"
-              >
-                Shuffle another
-              </button>
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">Choose a category to get a question.</p>
-          )}
-
-          <Button
-            className="mt-6 w-full"
-            size="lg"
-            disabled={(!customMode && !preview) || (customMode && !customText.trim()) || starting}
-            onClick={handleStart}
-          >
-            {starting ? "Starting…" : "Start this round"}
-          </Button>
-        </Card>
-      </GameShell>
-    );
-  }
-
-  if (round.phase === "waiting") {
-    const iAmCreator = round.isCreator;
-    return (
-      <GameShell game={game}>
-        <Card className="flex flex-col items-center gap-4 p-8 text-center">
-          <Users className="h-8 w-8 text-accent" strokeWidth={1.5} />
-          {iAmCreator ? (
-            <>
-              <p className="font-serif-display text-lg">Waiting for {partner.display_name} to join…</p>
-              <p className="text-sm text-muted-foreground">“{round.session?.custom_question}”</p>
-              <Button variant="outline" onClick={round.abandonRound}>
-                Cancel
-              </Button>
-            </>
-          ) : (
-            <>
-              <p className="font-serif-display text-lg">
-                {profile.display_name === round.session?.created_by ? "You" : partner.display_name} started a
-                round
-              </p>
-              <p className="text-sm text-muted-foreground">“{round.session?.custom_question}”</p>
-              <Button onClick={round.joinRound}>Join round</Button>
-            </>
-          )}
-        </Card>
-      </GameShell>
-    );
-  }
-
-  if (round.phase === "active") {
-    const question = round.session?.custom_question ?? "";
-    const parts = question.replace(/\?$/, "").split(/\s+or\s+/i);
-    const hasOptions = parts.length === 2;
-
-    if (round.myAnswer) {
-      return (
-        <GameShell game={game}>
-          <Card className="flex flex-col items-center gap-3 p-8 text-center">
-            <Check className="h-8 w-8 text-success" strokeWidth={1.5} />
-            <p className="font-serif-display text-lg">Locked in: {round.myAnswer.answer}</p>
-            <p className="text-sm text-muted-foreground">Waiting for {partner.display_name}…</p>
-          </Card>
-        </GameShell>
-      );
-    }
-
-    return (
-      <GameShell game={game}>
-        <p className="mb-4 text-center font-serif-display text-2xl">{question}</p>
-        {hasOptions ? (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {parts.map((opt) => (
-              <button
-                key={opt}
-                onClick={() => round.submitAnswer(opt.trim())}
-                className="rounded-2xl border border-border bg-card p-8 text-center font-serif-display text-xl transition-all hover:-translate-y-0.5 hover:border-accent hover:bg-accent/5"
-              >
-                {opt.trim()}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <AnswerInput onSubmit={round.submitAnswer} />
-        )}
-      </GameShell>
-    );
-  }
-
-  if (round.phase === "revealing") {
-    return (
-      <GameShell game={game}>
-        <div className="flex flex-col items-center justify-center gap-3 p-16">
-          <AnimatePresence mode="wait">
-            <motion.p
-              key={round.revealCountdown}
-              initial={{ opacity: 0, scale: 0.6 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 1.4 }}
-              transition={{ duration: 0.3 }}
-              className="font-serif-display text-7xl text-accent"
-            >
-              {round.revealCountdown}
-            </motion.p>
-          </AnimatePresence>
-          <p className="text-sm uppercase tracking-widest text-muted-foreground">Revealing</p>
-        </div>
-      </GameShell>
-    );
-  }
-
-  // revealed
-  const isMatch =
-    round.myAnswer && round.partnerAnswer
-      ? round.myAnswer.answer.trim().toLowerCase() === round.partnerAnswer.answer.trim().toLowerCase()
-      : false;
-
   return (
-    <GameShell game={game}>
-      <div className="animate-fade-slide-up space-y-4">
-        <p className="text-center text-sm text-muted-foreground">“{round.session?.custom_question}”</p>
-        <div className="grid grid-cols-2 gap-3">
-          <Card className="p-5 text-center">
-            <p className="mb-1 text-xs uppercase tracking-wide text-muted-foreground">{profile.display_name}</p>
-            <p className="font-serif-display text-lg">{round.myAnswer?.answer}</p>
-          </Card>
-          <Card className="p-5 text-center">
-            <p className="mb-1 text-xs uppercase tracking-wide text-muted-foreground">{partner.display_name}</p>
-            <p className="font-serif-display text-lg">{round.partnerAnswer?.answer}</p>
-          </Card>
-        </div>
-        <p className="text-center font-serif-display text-xl text-accent">
-          {isMatch ? "Same wavelength." : "Apparently we need to discuss this."}
-        </p>
-        <Button className="w-full" size="lg" onClick={round.reset}>
-          Play again
-        </Button>
+    <Card className="space-y-5 rounded-2xl p-6">
+      <div>
+        <p className="label-eyebrow mb-3">Category</p>
+        <Chips options={CHOICES} value={category} onChange={setCategory} />
       </div>
-    </GameShell>
+      <div>
+        <p className="label-eyebrow mb-3">How many</p>
+        <Chips options={LENGTHS} value={length} onChange={setLength} label={(n) => `${n} questions`} />
+      </div>
+      <details>
+        <summary className="cursor-pointer text-sm font-medium text-accent">Slip in your own questions</summary>
+        <textarea
+          value={custom}
+          onChange={(e) => setCustom(e.target.value)}
+          rows={3}
+          placeholder={"One per line, like: Goa or Pondicherry?"}
+          className="mt-3 w-full rounded-xl border border-border bg-background p-3 text-sm outline-none focus:border-accent"
+        />
+      </details>
+      <Button className="w-full" size="lg" onClick={start} disabled={starting}>
+        {starting ? "Starting…" : "Start"}
+      </Button>
+    </Card>
   );
 }
 
-function AnswerInput({ onSubmit }: { onSubmit: (v: string) => void }) {
-  const [value, setValue] = useState("");
-  return (
-    <div className="flex gap-2">
-      <Input value={value} onChange={(e) => setValue(e.target.value)} placeholder="Your answer" />
-      <Button disabled={!value.trim()} onClick={() => onSubmit(value.trim())}>
-        Lock in
+function Quiz({
+  session,
+  questions,
+  partner,
+  onSubmit,
+  onCancel,
+}: {
+  session: GameSession;
+  questions: string[];
+  partner: Profile;
+  onSubmit: (answer: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const { push } = useToast();
+  const storageKey = `tot-${session.id}`;
+  // Kept across refreshes, so a long round isn't lost halfway.
+  const [picks, setPicks] = useState<number[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  const [sending, setSending] = useState(false);
+  const index = picks.length;
+
+  useEffect(() => {
+    localStorage.setItem(storageKey, JSON.stringify(picks));
+  }, [picks, storageKey]);
+
+  async function send(all: number[]) {
+    setSending(true);
+    try {
+      await onSubmit(JSON.stringify(all));
+      localStorage.removeItem(storageKey);
+    } catch {
+      push("Couldn't send your answers. Tap to try again.", "error");
+      setSending(false);
+    }
+  }
+
+  function pick(choice: number) {
+    const next = [...picks, choice];
+    setPicks(next);
+    if (next.length === questions.length) send(next);
+  }
+
+  if (index >= questions.length) {
+    return (
+      <Button className="w-full" size="lg" disabled={sending} onClick={() => send(picks)}>
+        {sending ? "Sending…" : "Send my answers"}
       </Button>
+    );
+  }
+
+  const question = questions[index];
+  return (
+    <div className="space-y-5">
+      <Progress done={index} total={questions.length} />
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>
+          {index + 1} of {questions.length}
+        </span>
+        <span>{partner.display_name} gets the same questions</span>
+      </div>
+      <p key={question} className="animate-fade-slide-up text-center font-serif-display text-2xl">
+        {question}
+      </p>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {options(question).map((option, i) => (
+          <button
+            key={`${index}-${option}`}
+            onClick={() => pick(i)}
+            className="rounded-3xl border-2 border-border bg-card p-8 text-center font-serif-display text-xl transition-all hover:-translate-y-0.5 hover:border-accent hover:bg-accent/5"
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+      <div className="flex justify-between text-xs font-medium">
+        <button onClick={() => setPicks(picks.slice(0, -1))} disabled={!index} className="text-accent disabled:opacity-30">
+          ← Back one
+        </button>
+        <button onClick={onCancel} className="text-muted-foreground">
+          Cancel round
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Results({
+  questions,
+  mine,
+  theirs,
+  profile,
+  partner,
+  nextReady,
+  onNext,
+}: {
+  questions: string[];
+  mine: number[];
+  theirs: number[];
+  profile: Profile;
+  partner: Profile;
+  nextReady: boolean;
+  onNext: () => void;
+}) {
+  const same = matches(mine, theirs);
+  const percent = Math.round((same / questions.length) * 100);
+  const headline =
+    percent >= 80 ? "Same brain, two bodies." : percent >= 60 ? "Very much in sync." : percent >= 40 ? "Opposites with potential." : "We need to talk. Over chai.";
+
+  return (
+    <div className="animate-fade-slide-up space-y-4">
+      <Card className="rounded-3xl p-6 text-center">
+        <Heart className="mx-auto mb-2 h-6 w-6 fill-accent text-accent" />
+        <p className="font-serif-display text-5xl text-accent">{percent}%</p>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {same} of {questions.length} the same
+        </p>
+        <p className="mt-2 font-serif-display text-lg">{headline}</p>
+      </Card>
+      <Button className="w-full" size="lg" onClick={onNext}>
+        {nextReady ? `${partner.display_name} started another round →` : "Play another"}
+      </Button>
+      {questions.map((q, i) => {
+        const [a, b] = [options(q)[mine[i]], options(q)[theirs[i]]];
+        const agree = mine[i] === theirs[i];
+        return (
+          <Card key={q} className="flex items-start gap-3 rounded-2xl p-4">
+            {agree ? <Check className="h-4 w-4 shrink-0 text-success" /> : <X className="h-4 w-4 shrink-0 text-accent-soft" />}
+            <div className="text-sm">
+              <p className="font-medium">{q}</p>
+              <p className="text-muted-foreground">
+                {agree ? `Both: ${a}` : `${profile.display_name}: ${a} · ${partner.display_name}: ${b}`}
+              </p>
+            </div>
+          </Card>
+        );
+      })}
     </div>
   );
 }

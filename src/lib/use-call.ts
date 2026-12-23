@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
+import { privateChannelName } from "@/lib/private-channel";
 import { useToast } from "@/components/ui/toast";
 import type { Profile } from "@/lib/database.types";
 
@@ -102,17 +103,6 @@ async function countChecks(call: Call) {
     received += entry.requestsReceived ?? 0;
   });
   call.checks = `${sent} sent, ${replies} replied, ${received} received`;
-}
-
-/** The channel name is built from values only the two signed-in accounts can
- * read, so someone holding just the public API key cannot join and listen. */
-async function channelName(a: Profile, b: Profile) {
-  const secret = [a, b]
-    .sort((x, y) => x.id.localeCompare(y.id))
-    .map((p) => `${p.id}:${p.created_at}`)
-    .join("|");
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
-  return `call-${[...new Uint8Array(hash)].map((n) => n.toString(16).padStart(2, "0")).join("")}`;
 }
 
 export function useCall(profile: Profile, partner: Profile) {
@@ -425,7 +415,7 @@ export function useCall(profile: Profile, partner: Profile) {
     let queue = Promise.resolve();
     tab.current = crypto.randomUUID();
 
-    channelName(profile, partner).then((name) => {
+    privateChannelName("call", profile, partner).then((name) => {
       if (cancelled) return;
       channel.current = supabase
         .channel(name)

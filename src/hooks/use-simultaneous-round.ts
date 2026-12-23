@@ -6,6 +6,12 @@ import type { GameAnswer, GamePlayer, GameSession, Profile } from "@/lib/databas
 
 export type RoundPhase = "idle" | "waiting" | "active" | "revealing" | "revealed";
 
+export type Verdict = { isMatch: boolean | null; winnerId?: string | null; summary?: Record<string, unknown> };
+
+const sameText = (a: GameAnswer, b: GameAnswer): Verdict => ({
+  isMatch: a.answer.trim().toLowerCase() === b.answer.trim().toLowerCase(),
+});
+
 /**
  * Shared lifecycle for the "both players lock an answer, then reveal together"
  * games — This or That, Guess Me, Draw Together. `answer` is a free-form string
@@ -15,10 +21,12 @@ export function useSimultaneousRound({
   gameId,
   profile,
   partner,
+  judge = sameText,
 }: {
   gameId: string;
   profile: Profile;
   partner: Profile;
+  judge?: (a: GameAnswer, b: GameAnswer, session: GameSession) => Verdict;
 }) {
   const supabase = useMemo(() => createClient(), []);
   const [session, setSession] = useState<GameSession | null>(null);
@@ -32,6 +40,10 @@ export function useSimultaneousRound({
   // the UI back to the category picker mid-reveal — reset() dismisses it
   // explicitly instead of the filter doing it implicitly.
   const dismissedSessionId = useRef<string | null>(null);
+  // The finished round currently on screen. A newer round started by the other
+  // person waits behind it until this one is closed.
+  const held = useRef<string | null>(null);
+  const [nextReady, setNextReady] = useState(false);
 
   const loadOpenSession = useCallback(async () => {
     const { data } = await supabase
@@ -43,6 +55,11 @@ export function useSimultaneousRound({
       .limit(1)
       .maybeSingle();
     const current = data && data.id !== dismissedSessionId.current ? data : null;
+    if (held.current && data && data.id !== held.current) {
+      setNextReady(data.status !== "abandoned");
+      setLoading(false);
+      return;
+    }
     setSession(current);
     if (current) {
       const [{ data: p }, { data: a }] = await Promise.all([
@@ -108,6 +125,10 @@ export function useSimultaneousRound({
     };
   }, [supabase, sessionId]);
 
+  useEffect(() => {
+    if (session && session.status === "completed" && answers.length >= 2) held.current = session.id;
+  }, [session, answers.length]);
+
   // Drive the 3-2-1 reveal once both answers are in.
   useEffect(() => {
     if (!session || session.status === "completed") return;
@@ -119,8 +140,8 @@ export function useSimultaneousRound({
         if (prev <= 1) {
           clearInterval(interval);
           const [a1, a2] = answers;
-          const isMatch =
-            a1 && a2 ? a1.answer.trim().toLowerCase() === a2.answer.trim().toLowerCase() : null;
+          const verdict = judge(a1, a2, session);
+          held.current = session.id;
           supabase
             .from("game_sessions")
             .update({ status: "completed", completed_at: new Date().toISOString() })
@@ -128,7 +149,10 @@ export function useSimultaneousRound({
             .then(() =>
               supabase
                 .from("game_results")
-                .upsert({ session_id: session.id, is_match: isMatch }, { onConflict: "session_id" })
+                .upsert(
+                  { session_id: session.id, is_match: verdict.isMatch, winner_id: verdict.winnerId ?? null, summary: verdict.summary ?? {} },
+                  { onConflict: "session_id" }
+                )
             )
             .then(() => loadOpenSession());
           return 0;
@@ -192,15 +216,23 @@ export function useSimultaneousRound({
 
   async function submitAnswer(answer: string) {
     if (!session) return;
-    await supabase.from("game_answers").insert({ session_id: session.id, user_id: profile.id, answer });
+    // Answering also counts as joining, so there's no separate step to wait on.
+    if (!myPlayer) await joinRound();
+    const { error } = await supabase.from("game_answers").insert({ session_id: session.id, user_id: profile.id, answer });
+    if (error) throw error;
+    const { data } = await supabase.from("game_answers").select("*").eq("session_id", session.id);
+    setAnswers(data ?? []);
   }
 
   function reset() {
     if (session) dismissedSessionId.current = session.id;
+    held.current = null;
+    setNextReady(false);
     setSession(null);
     setPlayers([]);
     setAnswers([]);
     setRevealCountdown(null);
+    loadOpenSession();
   }
 
   async function abandonRound() {
@@ -218,6 +250,7 @@ export function useSimultaneousRound({
     answers,
     phase,
     revealCountdown,
+    nextReady,
     myAnswer,
     partnerAnswer,
     isCreator: session?.created_by === profile.id,

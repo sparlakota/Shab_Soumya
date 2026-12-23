@@ -1,194 +1,246 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { formatDistanceToNow } from "date-fns";
-import { Shuffle, Check, X, Users } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, X, Trophy, RefreshCw, Forward, Zap } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { useSharedMatch } from "@/hooks/use-shared-match";
 import { logActivity } from "@/lib/activity";
+import { CHALLENGES, type Challenge } from "@/lib/content/prompts";
 import { GameShell } from "@/components/play/game-shell";
+import { Chips, Countdown, Versus, shuffled } from "@/components/play/kit";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { EmptyState } from "@/components/ui/empty-state";
-import { useToast } from "@/components/ui/toast";
-import type { Challenge, ChallengeCompletion, Game, GameSession, Profile } from "@/lib/database.types";
+import { Skeleton } from "@/components/ui/skeleton";
+import type { Challenge as SavedChallenge, Game, Profile } from "@/lib/database.types";
 
-const CATEGORIES = ["funny", "creative", "romantic", "random", "competitive", "flirty", "wild"];
+type Current = Challenge & { category: string; by: string; doubled: boolean; passed: boolean };
+type Powers = { swap: number; pass: number; double: number };
+type State = {
+  target: number;
+  category: string;
+  turn: string;
+  round: number;
+  current: Current | null;
+  scores: Record<string, number>;
+  powers: Record<string, Powers>;
+  used: string[];
+};
 
-export function RandomChallenge({ game, profile }: { game: Game; profile: Profile; partner: Profile }) {
-  const supabase = createClient();
-  const { push } = useToast();
-  const [challenges, setChallenges] = useState<Challenge[]>([]);
-  const [session, setSession] = useState<GameSession | null>(null);
-  const [history, setHistory] = useState<(ChallengeCompletion & { challenge: Challenge | null })[]>([]);
+const TARGETS = [10, 20, 35] as const;
+const CATEGORIES = ["all", ...Object.keys(CHALLENGES)];
+const POWERS: Powers = { swap: 3, pass: 2, double: 2 };
+
+export function RandomChallenge({ game, profile, partner }: { game: Game; profile: Profile; partner: Profile }) {
+  const supabase = useMemo(() => createClient(), []);
+  const { loading, busy, match, start, save, close, abandon } = useSharedMatch<State>(game.id, profile);
+  const [saved, setSaved] = useState<SavedChallenge[]>([]);
+  const [target, setTarget] = useState<(typeof TARGETS)[number]>(20);
   const [category, setCategory] = useState("all");
-  const [loading, setLoading] = useState(true);
-
-  const loadSession = useCallback(async () => {
-    const { data } = await supabase
-      .from("game_sessions")
-      .select("*")
-      .eq("game_id", game.id)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    setSession(data && data.status === "active" ? data : null);
-  }, [supabase, game.id]);
-
-  async function loadHistory() {
-    const { data } = await supabase
-      .from("challenge_completions")
-      .select("*, challenge:challenges(*)")
-      .order("completed_at", { ascending: false })
-      .limit(10);
-    setHistory((data as unknown as (ChallengeCompletion & { challenge: Challenge | null })[]) ?? []);
-  }
+  const other = (id: string) => (id === profile.id ? partner.id : profile.id);
+  const name = (id: string) => (id === profile.id ? profile.display_name : partner.display_name);
 
   useEffect(() => {
     supabase
       .from("challenges")
       .select("*")
-      .then(({ data }) => {
-        setChallenges(data ?? []);
-        setLoading(false);
-      });
-    loadSession();
-    loadHistory();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+      .then(({ data }) => setSaved(data ?? []));
+  }, [supabase]);
 
-  useEffect(() => {
-    const channel = supabase
-      .channel(`random-challenge-${game.id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "game_sessions", filter: `game_id=eq.${game.id}` }, loadSession)
-      .subscribe();
-    // Realtime UPDATE events (marking a challenge done/skipped) are unreliable in
-    // practice — poll as a safety net so it never gets stuck for the other player.
-    const poll = setInterval(loadSession, 4000);
-    return () => {
-      supabase.removeChannel(channel);
-      clearInterval(poll);
-    };
-  }, [supabase, game.id, loadSession]);
-
-  const current = session ? challenges.find((c) => c.id === session.custom_question) ?? null : null;
-
-  async function generate() {
-    const pool = category === "all" ? challenges : challenges.filter((c) => c.category === category);
-    if (pool.length === 0) return;
-    const picked = pool[Math.floor(Math.random() * pool.length)];
-    const { data: newSession, error } = await supabase
-      .from("game_sessions")
-      .insert({ game_id: game.id, status: "active", category: picked.category, custom_question: picked.id, created_by: profile.id })
-      .select()
-      .single();
-    if (error || !newSession) return;
-    setSession(newSession);
-    await logActivity(supabase, {
-      actionType: "game_started",
-      description: `${profile.display_name} pulled a challenge for both of you.`,
-      targetType: "game_session",
-    });
+  function pick(state: State, points: number) {
+    const categories = state.category === "all" ? Object.keys(CHALLENGES) : [state.category];
+    const pool = categories.flatMap((c) => CHALLENGES[c].filter((ch) => ch.points === points).map((ch) => ({ ...ch, category: c })));
+    const fresh = pool.filter((c) => !state.used.includes(c.prompt));
+    return shuffled(fresh.length ? fresh : pool)[0];
   }
 
-  async function respond(status: "completed" | "skipped") {
-    if (!session || !current) return;
-    await supabase.from("challenge_completions").insert({ challenge_id: current.id, user_id: profile.id, status });
-    await supabase.from("game_sessions").update({ status: "completed", completed_at: new Date().toISOString() }).eq("id", session.id);
-    if (status === "completed") {
+  function deal(state: State, points: number, by: string, extra: Partial<Current> = {}) {
+    const next = pick(state, points);
+    save({ ...state, current: { ...next, by, doubled: false, passed: false, ...extra }, used: [...state.used, next.prompt] });
+  }
+
+  async function judge(state: State, success: boolean) {
+    const card = state.current!;
+    const value = card.points * (card.doubled ? 2 : 1);
+    const scores = { ...state.scores };
+    if (success) scores[card.by] += value;
+    else if (card.doubled) scores[card.by] = Math.max(0, scores[card.by] - card.points);
+    const won = scores[card.by] >= state.target;
+    const written = await save(
+      { ...state, scores, current: null, round: state.round + 1, turn: other(state.turn) },
+      won ? { winnerId: card.by, summary: { scores } } : undefined
+    );
+    if (!written) return;
+
+    // Keeps the scoreboard's "challenges completed" count working.
+    let id = saved.find((c) => c.prompt === card.prompt)?.id;
+    if (!id) {
+      const { data } = await supabase
+        .from("challenges")
+        .insert({ category: card.category, prompt: card.prompt, is_custom: false, created_by: profile.id })
+        .select()
+        .single();
+      if (data) {
+        id = data.id;
+        setSaved((s) => [...s, data]);
+      }
+    }
+    if (id) await supabase.from("challenge_completions").insert({ challenge_id: id, user_id: card.by, status: success ? "completed" : "skipped" });
+    if (won) {
       await logActivity(supabase, {
         actionType: "challenge_completed",
-        description: `${profile.display_name} completed a random challenge.`,
+        description: `${name(card.by)} won a Challenge Battle.`,
         targetType: "game_session",
       });
-      push("Challenge completed.", "success");
     }
-    setSession(null);
-    loadHistory();
   }
 
-  return (
-    <GameShell game={game}>
-      <div className="mb-5 flex flex-wrap gap-2">
-        <button
-          onClick={() => setCategory("all")}
-          className={`rounded-full border px-3.5 py-1.5 text-xs font-medium capitalize transition-colors ${
-            category === "all" ? "border-accent bg-accent/10 text-accent" : "border-border text-muted-foreground hover:border-accent-soft"
-          }`}
+  let body: React.ReactNode;
+  if (loading) body = <Skeleton className="h-56 w-full" />;
+  else if (!match) {
+    body = (
+      <Card className="space-y-5 rounded-2xl p-6">
+        <p className="text-sm text-muted-foreground">
+          A battle of small challenges. Pick 1, 2 or 3 points worth; the other person judges. Each of you has {POWERS.swap} swaps, {POWERS.pass}{" "}
+          passes and {POWERS.double} double-or-nothings.
+        </p>
+        <div>
+          <p className="label-eyebrow mb-3">First to</p>
+          <Chips options={TARGETS} value={target} onChange={setTarget} label={(n) => `${n} points`} />
+        </div>
+        <div>
+          <p className="label-eyebrow mb-3">Flavour</p>
+          <Chips options={CATEGORIES} value={category} onChange={setCategory} />
+        </div>
+        <Button
+          className="w-full"
+          size="lg"
+          disabled={busy}
+          onClick={() =>
+            start(
+              {
+                target,
+                category,
+                turn: profile.id,
+                round: 0,
+                current: null,
+                scores: { [profile.id]: 0, [partner.id]: 0 },
+                powers: { [profile.id]: POWERS, [partner.id]: POWERS },
+                used: [],
+              },
+              category
+            )
+          }
         >
-          All
-        </button>
-        {CATEGORIES.map((c) => (
-          <button
-            key={c}
-            onClick={() => setCategory(c)}
-            className={`rounded-full border px-3.5 py-1.5 text-xs font-medium capitalize transition-colors ${
-              category === c ? "border-accent bg-accent/10 text-accent" : "border-border text-muted-foreground hover:border-accent-soft"
-            }`}
-          >
-            {c}
-          </button>
-        ))}
-      </div>
+          Start the battle
+        </Button>
+      </Card>
+    );
+  } else {
+    const state = match.state;
+    const scoreboard = (
+      <Versus
+        a={{ name: profile.display_name, score: state.scores[profile.id] }}
+        b={{ name: partner.display_name, score: state.scores[partner.id] }}
+        note={`first to ${state.target}`}
+      />
+    );
 
-      <AnimatePresence mode="wait">
-        {current ? (
-          <motion.div key={current.id} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
-            <Card className="flex min-h-56 flex-col items-center justify-center gap-4 p-8 text-center">
-              <div className="flex items-center gap-2">
-                <Badge tone="accent">{current.category}</Badge>
-                <span className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                  <Users className="h-3 w-3" /> both of you are seeing this
-                </span>
-              </div>
-              <p className="font-serif-display text-2xl leading-snug">{current.prompt}</p>
-            </Card>
-            <div className="mt-4 flex gap-3">
-              <Button variant="outline" className="flex-1" onClick={() => respond("skipped")}>
-                <X className="h-4 w-4" /> Skip
-              </Button>
-              <Button className="flex-1" onClick={() => respond("completed")}>
-                <Check className="h-4 w-4" /> Completed
-              </Button>
-            </div>
-          </motion.div>
-        ) : (
-          <Card className="flex min-h-56 flex-col items-center justify-center gap-4 p-8 text-center">
-            <p className="text-sm text-muted-foreground">
-              {loading ? "Loading challenges…" : "Get a small dare for right now — you'll both see the same one."}
-            </p>
-            <Button size="lg" onClick={generate} disabled={loading}>
-              <Shuffle className="h-4 w-4" /> Get a challenge
-            </Button>
+    if (match.status === "completed") {
+      const winner = state.scores[profile.id] > state.scores[partner.id] ? profile.id : partner.id;
+      body = (
+        <div className="space-y-4">
+          {scoreboard}
+          <Card className="flex flex-col items-center gap-3 rounded-3xl p-8 text-center">
+            <Trophy className="h-8 w-8 text-accent" />
+            <p className="font-serif-display text-2xl">{name(winner)} is the champion!</p>
+            <p className="text-sm text-muted-foreground">{state.round} challenges. Winner picks the next date.</p>
+            <Button onClick={close}>Rematch</Button>
           </Card>
-        )}
-      </AnimatePresence>
+        </div>
+      );
+    } else {
+      const card = state.current;
+      const performing = card?.by === profile.id;
+      const powers = state.powers[profile.id];
+      const spend = (key: keyof Powers) => ({ ...state.powers, [profile.id]: { ...powers, [key]: powers[key] - 1 } });
 
-      <div className="mt-8">
-        <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted-foreground">History</p>
-        {history.length === 0 ? (
-          <EmptyState title="No challenges yet." description="Generate your first one above." />
-        ) : (
-          <Card className="divide-y divide-border">
-            {history.map((h) => (
-              <div key={h.id} className="flex items-start justify-between gap-4 px-5 py-3.5">
-                <div className="flex items-center gap-2">
-                  {h.status === "completed" ? (
-                    <Check className="h-3.5 w-3.5 shrink-0 text-success" />
-                  ) : (
-                    <X className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  )}
-                  <p className="text-sm text-foreground/90">{h.challenge?.prompt}</p>
+      body = (
+        <div className="space-y-4">
+          {scoreboard}
+          <p className="text-center text-xs text-muted-foreground">Challenge {state.round + 1}</p>
+          {card ? (
+            <>
+              <Card className="flex min-h-56 flex-col items-center justify-center gap-4 rounded-3xl p-8 text-center">
+                <span className="rounded-full bg-accent/10 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-accent">
+                  {performing ? "Your" : `${name(card.by)}'s`} challenge · {card.category} · {card.points * (card.doubled ? 2 : 1)} pts
+                  {card.doubled && " · double or nothing"}
+                </span>
+                <p className="font-serif-display text-2xl leading-snug">{card.prompt}</p>
+                {card.seconds && <Countdown key={card.prompt} seconds={card.seconds} />}
+              </Card>
+              {performing ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || !powers.swap || card.doubled}
+                      onClick={() => deal({ ...state, powers: spend("swap") }, card.points, card.by, { passed: card.passed })}
+                    >
+                      <RefreshCw className="h-4 w-4" /> Swap {powers.swap}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || !powers.pass || card.passed || card.doubled}
+                      onClick={() => save({ ...state, powers: spend("pass"), current: { ...card, by: other(card.by), passed: true } })}
+                    >
+                      <Forward className="h-4 w-4" /> Pass {powers.pass}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || !powers.double || card.doubled}
+                      onClick={() => save({ ...state, powers: spend("double"), current: { ...card, doubled: true } })}
+                    >
+                      <Zap className="h-4 w-4" /> Double {powers.double}
+                    </Button>
+                  </div>
+                  <p className="text-center text-xs text-muted-foreground">Do it, then {partner.display_name} judges.</p>
+                </>
+              ) : (
+                <div className="flex gap-3">
+                  <Button variant="outline" className="flex-1" disabled={busy} onClick={() => judge(state, false)}>
+                    <X className="h-4 w-4" /> Nope
+                  </Button>
+                  <Button className="flex-1" disabled={busy} onClick={() => judge(state, true)}>
+                    <Check className="h-4 w-4" /> Nailed it
+                  </Button>
                 </div>
-                <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
-                  {formatDistanceToNow(new Date(h.completed_at), { addSuffix: true })}
-                </span>
+              )}
+            </>
+          ) : state.turn === profile.id ? (
+            <Card className="space-y-4 rounded-2xl p-6 text-center">
+              <p className="font-serif-display text-lg">Your turn. How much are you going for?</p>
+              <div className="grid grid-cols-3 gap-3">
+                {([1, 2, 3] as const).map((n) => (
+                  <Button key={n} variant={n === 3 ? "primary" : "outline"} className="h-20 flex-col" disabled={busy} onClick={() => deal(state, n, profile.id)}>
+                    <span className="font-serif-display text-2xl">{n}</span>
+                    <span className="text-xs">{["easy", "medium", "bring it"][n - 1]}</span>
+                  </Button>
+                ))}
               </div>
-            ))}
-          </Card>
-        )}
-      </div>
-    </GameShell>
-  );
+            </Card>
+          ) : (
+            <Card className="rounded-2xl p-10 text-center font-serif-display text-lg">{name(state.turn)} is choosing…</Card>
+          )}
+          <button onClick={abandon} className="block w-full text-center text-xs font-medium text-muted-foreground">
+            End this game
+          </button>
+        </div>
+      );
+    }
+  }
+
+  return <GameShell game={game}>{body}</GameShell>;
 }

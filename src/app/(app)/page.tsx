@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
+import { Playlist } from "@/components/music/playlist";
 import { Gamepad2, Map, ListChecks, Images, HeartHandshake, ArrowRight, CalendarHeart } from "lucide-react";
 import { getCurrentProfile } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
@@ -126,6 +127,10 @@ export default async function HomePage() {
 
       <div className="mb-10 sm:mb-14">
         <HeroConnector profile={profile} partner={partner} avatarA={profileAvatarUrl} avatarB={partnerAvatarUrl} />
+      </div>
+
+      <div className="mx-auto mb-10 max-w-xl sm:mb-14">
+        <Playlist compact />
       </div>
 
       {/* ---------- Editorial section grid ---------- */}
