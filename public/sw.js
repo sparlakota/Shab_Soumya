@@ -7,8 +7,9 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      // The open page is already ringing.
-      if (windows.some((w) => w.focused)) return;
+      // The open page is already ringing. Only Chrome-based browsers allow
+      // staying quiet; Safari turns alerts off if a push shows nothing.
+      if (/Chrome/.test(self.navigator.userAgent) && windows.some((w) => w.focused)) return;
       await self.registration.showNotification(data.title, {
         body: data.body,
         icon: "/icon-192.png",
