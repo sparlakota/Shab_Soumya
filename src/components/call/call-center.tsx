@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { useCall, type CallPhase } from "@/lib/use-call";
 import { usePresenceContext } from "@/lib/presence-context";
 import { useDraggable } from "@/hooks/use-draggable";
+import { enableRinging, type AlertState } from "@/lib/push";
 import type { Profile } from "@/lib/database.types";
 
 const ROUND = "flex h-12 w-12 items-center justify-center rounded-full transition-colors";
@@ -95,8 +96,10 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
   const remoteRef = useStreamOn(call.remoteStream);
   const localRef = useStreamOn(call.localStream);
   const [large, setLarge] = useState(false);
-  const permission = useSyncExternalStore(noSubscribe, notificationState, () => "unsupported");
-  const [asked, setAsked] = useState(false);
+  const [alerts, setAlerts] = useState<AlertState>("unsupported");
+  useEffect(() => {
+    enableRinging(false).then(setAlerts);
+  }, []);
   const shareable = useSyncExternalStore(noSubscribe, canShareScreen, () => false);
   useRingtone(phase);
   const { ref: dragRef, style: dragStyle, handle: dragHandle } = useDraggable<HTMLElement>(!large);
@@ -143,7 +146,7 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
     document.title = `📞 ${name} is calling…`;
     const note =
       notificationState() === "granted" && document.hidden
-        ? new Notification(`${name} is calling`, { body: "Click to answer in BETWEEN US.", tag: "call" })
+        ? new Notification(`${name} is calling`, { body: "Click to answer in BETWEEN US.", tag: "call", icon: "/icon-192.png" })
         : null;
     if (note) note.onclick = () => window.focus();
     return () => {
@@ -161,15 +164,14 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
     <>
       <div className="flex items-center justify-end gap-2 px-3 pt-3">
         <OnlineStatus />
-        {permission === "default" && !asked && (
+        {alerts === "off" && (
           <button
             type="button"
-            className={TOP}
-            aria-label="Turn on call alerts"
-            title="Turn on call alerts"
-            onClick={() => Notification.requestPermission().finally(() => setAsked(true))}
+            className="flex h-9 items-center gap-1.5 rounded-full bg-accent px-3 text-xs font-medium text-accent-foreground shadow-sm"
+            title="Get rung even when this site is closed"
+            onClick={() => enableRinging(true).then(setAlerts)}
           >
-            <BellRing className="h-4 w-4" />
+            <BellRing className="h-4 w-4 animate-pulse" /> Turn on ringing
           </button>
         )}
         <button type="button" className={TOP} disabled={phase !== "idle"} onClick={() => call.start(false)} aria-label={`Voice call ${name}`} title={`Voice call ${name}`}>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import { privateChannelName } from "@/lib/private-channel";
+import { notifyPartner } from "@/lib/push";
 import { useToast } from "@/components/ui/toast";
 import type { Profile } from "@/lib/database.types";
 
@@ -16,7 +17,8 @@ const DIRECT_SERVERS: RTCIceServer[] = [
 ];
 
 const RING_EVERY = 2000;
-const RING_LIMIT = 45_000;
+const RING_LIMIT = 60_000;
+const PUSH_EVERY = 10_000;
 const CONNECT_LIMIT = 25_000;
 
 export type CallPhase = "idle" | "outgoing" | "incoming" | "connecting" | "active";
@@ -126,6 +128,7 @@ export function useCall(profile: Profile, partner: Profile) {
   const ready = useRef(false);
   const ringTimer = useRef<number | undefined>(undefined);
   const limitTimer = useRef<number | undefined>(undefined);
+  const pushTimer = useRef<number | undefined>(undefined);
   const tab = useRef("");
   const screen = useRef<{ stream: MediaStream; mixer: AudioContext | null } | null>(null);
   const relay = useRef<{ servers: RTCIceServer[]; at: number }>({ servers: [], at: 0 });
@@ -160,6 +163,7 @@ export function useCall(profile: Profile, partner: Profile) {
 
   const stopTimers = () => {
     window.clearInterval(ringTimer.current);
+    window.clearInterval(pushTimer.current);
     window.clearTimeout(limitTimer.current);
   };
 
@@ -191,6 +195,8 @@ export function useCall(profile: Profile, partner: Profile) {
       const current = call.current;
       if (!current) return;
       const failed = phaseRef.current === "connecting" ? describe(current) : null;
+      // Given up before an answer: swap the ringing alert for a missed call.
+      if (phaseRef.current === "outgoing") notifyPartner({ missed: true });
       if (tellPeer) send({ type: "hangup", callId: current.id, to: current.peerTab ?? undefined });
       if (failed) {
         setReport(failed);
@@ -285,6 +291,10 @@ export function useCall(profile: Profile, partner: Profile) {
     ring();
     // Repeats so it still rings if the site is opened a few seconds later.
     ringTimer.current = window.setInterval(ring, RING_EVERY);
+    // And alert their device, for when the site is closed. Repeating it makes
+    // the notification sound again.
+    notifyPartner({ video });
+    pushTimer.current = window.setInterval(() => notifyPartner({ video }), PUSH_EVERY);
     limitTimer.current = window.setTimeout(() => end(`${partner.display_name} didn't answer.`), RING_LIMIT);
   }
 
