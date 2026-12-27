@@ -7,13 +7,14 @@ import { useCall, type CallPhase } from "@/lib/use-call";
 import { usePresenceContext } from "@/lib/presence-context";
 import { useDraggable } from "@/hooks/use-draggable";
 import { enableRinging, type AlertState } from "@/lib/push";
+import { playRingtone, RING_SECONDS } from "@/lib/ringtone";
 import type { Profile } from "@/lib/database.types";
 
 const ROUND = "flex h-12 w-12 items-center justify-center rounded-full transition-colors";
 const TOP = "flex h-9 w-9 items-center justify-center rounded-full border border-border bg-card text-accent shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-40";
 
-/** A ringtone made in the browser. Browsers only allow sound after the person
- * has clicked somewhere on the page. */
+/** Sounds while a call is ringing. Browsers usually allow sound only after the
+ * person has clicked somewhere on the page (installed apps are exempt). */
 function useRingtone(phase: CallPhase) {
   const audio = useRef<AudioContext | null>(null);
 
@@ -28,25 +29,63 @@ function useRingtone(phase: CallPhase) {
 
   useEffect(() => {
     if (phase !== "incoming" && phase !== "outgoing") return;
-    const notes = phase === "incoming" ? [660, 880, 660, 880] : [440];
+    const ctx = (audio.current ??= new AudioContext());
+    ctx.resume().catch(() => {});
+    // One volume control per ring, so answering silences it at once.
+    const out = ctx.createGain();
+    out.gain.value = phase === "incoming" ? 1 : 0.15;
+    const limiter = ctx.createDynamicsCompressor();
+    out.connect(limiter).connect(ctx.destination);
     const play = () => {
-      const ctx = audio.current;
-      if (!ctx || ctx.state !== "running") return;
-      notes.forEach((frequency, i) => {
-        const at = ctx.currentTime + i * 0.25;
-        const tone = ctx.createOscillator();
-        const volume = ctx.createGain();
-        tone.frequency.value = frequency;
-        volume.gain.setValueAtTime(phase === "incoming" ? 0.18 : 0.06, at);
-        volume.gain.exponentialRampToValueAtTime(0.001, at + 0.22);
-        tone.connect(volume).connect(ctx.destination);
-        tone.start(at);
-        tone.stop(at + 0.23);
-      });
+      if (ctx.state === "running") playRingtone(ctx, out, ctx.currentTime + 0.05);
     };
     play();
-    const timer = window.setInterval(play, 2000);
-    return () => window.clearInterval(timer);
+    // A tap during the ring unlocks sound; start right then.
+    const onState = () => play();
+    ctx.addEventListener("statechange", onState);
+    const timer = window.setInterval(play, RING_SECONDS * 1000);
+    return () => {
+      window.clearInterval(timer);
+      ctx.removeEventListener("statechange", onState);
+      out.disconnect();
+    };
+  }, [phase]);
+}
+
+/** Connects straight away when "Answer" was pressed on the notification. */
+function useAnswerFromAlert(phase: CallPhase, accept: () => void) {
+  const wanted = useRef(0); // until when an incoming call should be answered
+  const [asked, setAsked] = useState(0);
+
+  useEffect(() => {
+    const answer = () => {
+      wanted.current = Date.now() + 60_000;
+      setAsked(Date.now());
+    };
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("answer")) {
+      url.searchParams.delete("answer");
+      window.history.replaceState(null, "", url);
+      answer();
+    }
+    const onMessage = (e: MessageEvent) => e.data?.type === "answer-call" && answer();
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker?.removeEventListener("message", onMessage);
+  }, []);
+
+  useEffect(() => {
+    if (phase !== "incoming" || Date.now() > wanted.current) return;
+    wanted.current = 0;
+    accept();
+  }, [phase, asked, accept]);
+
+  // Once the call is answered or over, its notification is stale.
+  useEffect(() => {
+    if (phase !== "connecting" && phase !== "active") return;
+    navigator.serviceWorker
+      ?.getRegistration()
+      .then((r) => r?.getNotifications({ tag: "call" }))
+      .then((list) => list?.forEach((n) => n.close()));
   }, [phase]);
 }
 
@@ -102,6 +141,7 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
   }, []);
   const shareable = useSyncExternalStore(noSubscribe, canShareScreen, () => false);
   useRingtone(phase);
+  useAnswerFromAlert(phase, call.accept);
   const { ref: dragRef, style: dragStyle, handle: dragHandle } = useDraggable<HTMLElement>(!large);
 
   // Crop the picture to fill the screen only when little would be lost: a phone's
