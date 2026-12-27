@@ -101,6 +101,34 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
   useRingtone(phase);
   const { ref: dragRef, style: dragStyle, handle: dragHandle } = useDraggable<HTMLElement>(!large);
 
+  // Crop the picture to fill the screen only when little would be lost: a phone's
+  // upright video on a laptop (or a shared screen) is shown whole instead.
+  const [fills, setFills] = useState(false);
+  const measure = () => {
+    const video = remoteRef.current;
+    if (!video?.videoWidth) return;
+    const ratio = video.videoWidth / video.videoHeight / (window.innerWidth / window.innerHeight);
+    setFills(ratio > 0.7 && ratio < 1.4);
+  };
+  useEffect(() => {
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  });
+
+  // Enlarging also asks the browser for true full screen. iPhones don't allow
+  // that for a call, so there it fills the page instead.
+  function resize(next: boolean) {
+    setLarge(next);
+    if (next) dragRef.current?.requestFullscreen?.().catch(() => {});
+    else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }
+  useEffect(() => {
+    // Leaving full screen with Esc or the back gesture shrinks the call too.
+    const onChange = () => !document.fullscreenElement && setLarge(false);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
   // A shared screen is hard to read in the small window, so enlarge it.
   const [wasSharing, setWasSharing] = useState(false);
   if (call.peerSharing !== wasSharing) {
@@ -125,6 +153,7 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
   }, [phase, name]);
 
   const inCall = phase === "outgoing" || phase === "connecting" || phase === "active";
+  if (!inCall && large) setLarge(false); // the next call starts small
   const status = phase === "outgoing" ? "Ringing…" : phase === "connecting" ? "Connecting…" : null;
   const showRemote = phase === "active" && call.peerCameraOn;
 
@@ -186,39 +215,33 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
           ref={dragRef}
           style={dragStyle}
           aria-label={`Call with ${name}`}
+          {...dragHandle}
           className={cn(
             "fixed z-[3500] flex flex-col overflow-hidden text-foreground shadow-2xl",
             large
-              ? "inset-0 bg-gradient-to-br from-[#fbe4e8] via-[#fff3f5] to-[#f0c9d0] lg:inset-6 lg:rounded-[2rem] lg:border lg:border-accent-soft"
-              : "bottom-24 right-3 w-72 rounded-3xl border-2 border-accent-soft bg-card sm:w-80 lg:bottom-4"
+              ? "inset-0 bg-gradient-to-br from-[#fbe4e8] via-[#fff3f5] to-[#f0c9d0]"
+              : "bottom-24 right-3 w-72 cursor-grab touch-none select-none rounded-3xl border-2 border-accent-soft bg-card active:cursor-grabbing sm:w-80 lg:bottom-4"
           )}
         >
           {large && (
             <>
               <div aria-hidden className="pointer-events-none absolute -left-20 -top-20 h-72 w-72 rounded-full bg-rose/30 blur-2xl" />
               <div aria-hidden className="pointer-events-none absolute -bottom-24 -right-16 h-80 w-80 rounded-full bg-accent/15 blur-2xl" />
-              <header className="relative px-4 pb-1 pt-4 text-center">
-                <p className="label-eyebrow">Between us</p>
-                <p className="font-serif-display text-2xl italic text-accent sm:text-3xl">
-                  {profile.display_name} <Heart className="inline h-5 w-5 fill-accent" /> {name}
-                </p>
-              </header>
               {["left-6 top-1/4", "right-7 top-1/3", "left-10 bottom-28", "right-10 bottom-36"].map((spot, i) => (
                 <Heart key={spot} aria-hidden className={cn("pointer-events-none absolute hidden animate-pulse fill-rose/50 text-transparent lg:block", spot, i % 2 ? "h-5 w-5" : "h-8 w-8")} />
               ))}
             </>
           )}
-          <div
-            {...dragHandle}
-            className={cn(
-              "relative overflow-hidden bg-[#2a0a10] text-white",
-              large
-                ? "mx-3 mt-2 min-h-0 flex-1 rounded-3xl border-[6px] border-card shadow-[0_18px_50px_rgba(122,31,46,0.3)] ring-1 ring-accent-soft sm:mx-8 lg:mx-20"
-                : "aspect-video cursor-grab touch-none active:cursor-grabbing"
-            )}
-          >
+          {/* Where the picture doesn't reach the edges, the rose background shows. */}
+          <div className={cn("overflow-hidden text-white", large ? "absolute inset-0" : "relative aspect-video bg-[#2a0a10]")}>
             {/* Always mounted: this element also plays the other person's voice. */}
-            <video ref={remoteRef} autoPlay playsInline className={cn("h-full w-full object-contain", !showRemote && "invisible")} />
+            <video
+              ref={remoteRef}
+              autoPlay
+              playsInline
+              onResize={measure}
+              className={cn("h-full w-full", large && fills && !call.peerSharing ? "object-cover" : "object-contain", !showRemote && "invisible")}
+            />
             {!showRemote && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
                 <p className={cn("flex items-center justify-center rounded-full bg-gradient-to-br from-rose to-accent font-serif-display", large ? "h-28 w-28 text-5xl" : "h-16 w-16 text-2xl")}>
@@ -231,14 +254,24 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
               autoPlay
               playsInline
               muted
-              className={cn("absolute bottom-2 right-2 w-1/4 -scale-x-100 rounded-2xl border-2 border-card shadow-lg", !call.cameraOn && "hidden")}
+              className={cn(
+                "absolute -scale-x-100 rounded-2xl border-2 border-card shadow-lg",
+                // Keeps its own shape, upright or wide.
+                large ? "bottom-28 right-4 max-h-[28%] max-w-[25%] sm:bottom-6" : "bottom-2 right-2 max-h-[45%] max-w-[25%]",
+                !call.cameraOn && "hidden"
+              )}
             />
             <p className="absolute left-3 top-3 rounded-full bg-accent/85 px-3 py-1 text-xs font-medium">
               {name} · {status ?? <Clock />}
             </p>
-            <button type="button" onClick={() => setLarge(!large)} className="absolute right-2 top-2 rounded-full bg-accent/85 p-2 hover:bg-accent" aria-label={large ? "Make call window small" : "Make call window large"}>
+            <button type="button" onClick={() => resize(!large)} className="absolute right-2 top-2 rounded-full bg-accent/85 p-2 hover:bg-accent" aria-label={large ? "Make call window small" : "Make call window large"}>
               {large ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
+            {large && (
+              <p className="pointer-events-none absolute left-1/2 top-14 -translate-x-1/2 whitespace-nowrap rounded-full border border-accent-soft bg-card/90 px-5 py-1.5 font-serif-display text-lg italic text-accent shadow-lg sm:top-3">
+                {profile.display_name} <Heart className="inline h-4 w-4 fill-accent" /> {name}
+              </p>
+            )}
             {call.sharing && (
               <p className="absolute bottom-2 left-2 rounded-full bg-accent px-3 py-1 text-xs font-medium text-accent-foreground">
                 You&apos;re sharing your screen
@@ -247,8 +280,8 @@ export function CallCenter({ profile, partner }: { profile: Profile; partner: Pr
           </div>
           <div
             className={cn(
-              "relative flex justify-center gap-3",
-              large ? "mx-auto my-4 rounded-full border border-accent-soft bg-card/90 px-6 py-3 shadow-lg" : "py-3"
+              "flex justify-center gap-3",
+              large ? "absolute bottom-5 left-1/2 -translate-x-1/2 rounded-full border border-accent-soft bg-card/90 px-6 py-3 shadow-lg" : "relative py-3"
             )}
           >
             <button type="button" onClick={call.toggleMute} className={cn(ROUND, call.muted ? "bg-accent text-accent-foreground" : "bg-accent/10 text-accent hover:bg-accent/20")} aria-label={call.muted ? "Unmute" : "Mute"} aria-pressed={call.muted}>
